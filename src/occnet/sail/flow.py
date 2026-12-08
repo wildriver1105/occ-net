@@ -181,9 +181,17 @@ class Wind:
 # ----------------------------------------------------------------- solver
 
 def trimmer_dir(explicit: str | Path | None = None) -> Path:
-    """The trimmer checkout: --trimmer, $TRIMMER_DIR, or ../../sail_training/trimmer from this repo."""
-    cands = [explicit, os.environ.get("TRIMMER_DIR"),
-             Path(__file__).resolve().parents[3].parent.parent / "sail_training" / "trimmer"]
+    """The trimmer checkout: --trimmer, $TRIMMER_DIR, or ../../sail_training/trimmer from this repo.
+
+    A path that is given (argument or variable) is used or rejected, never
+    silently passed over for the default.
+    """
+    given = explicit or os.environ.get("TRIMMER_DIR")
+    if given:
+        if (Path(given) / "lib" / "cfd" / "sailFlow.js").exists():
+            return Path(given)
+        raise FileNotFoundError(f"no trimmer at {given} (expected lib/cfd/sailFlow.js there)")
+    cands = [Path(__file__).resolve().parents[3].parent.parent / "sail_training" / "trimmer"]
     for c in cands:
         if c and (Path(c) / "lib" / "cfd" / "sailFlow.js").exists():
             return Path(c)
