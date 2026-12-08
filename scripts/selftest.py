@@ -404,8 +404,152 @@ def test_stereo_setup() -> None:
     check("says how to fix it", "calib stereo" in raised)
 
 
+def test_sail() -> None:
+    print("\n[9] sail shape from draft stripes")
+    import tempfile
+
+    from occnet.sail.config import SailConfig
+    from occnet.sail.detect import ColorStripeDetector, assign_stripes
+    from occnet.sail.measure import measure_mono, measure_stereo
+    from occnet.sail.model import MastLine, SailShape, StripeSpec, default_stripes
+    from occnet.sail.render import default_camera, default_mono_pose, default_stereo_poses, render_sail
+    from occnet.sail.section import section_metrics_3d
+
+    shape = SailShape()
+    truth = {z: shape.truth(z) for z in (2.5, 5.0, 7.5)}
+    errs = []
+    for z, t in truth.items():
+        m = section_metrics_3d(shape.section_points(z, 201), assume_horizontal=True)
+        errs.append((abs(m.camber_pct - t["camber_pct"]), abs(m.draft_pct - t["draft_pct"]),
+                     abs(m.twist_deg - t["twist_deg"])))
+    e = np.max(errs, axis=0)
+    check("section metrics: camber exact to 0.1 %-chord", e[0] < 0.1, f"max error {e[0]:.3f}")
+    check("section metrics: draft within 2 %-chord", e[1] < 2.0,
+          f"max error {e[1]:.2f} (cubic fit vs NACA mean line)")
+    check("section metrics: twist exact to 0.05 deg", e[2] < 0.05, f"max error {e[2]:.4f}")
+
+    cam = default_camera()
+    mast = MastLine(top=np.array([0.0, 0.0, shape.luff_m]))
+
+    def run_mono(sh, stripes):
+        T = default_mono_pose(sh)
+        img = render_sail(sh, stripes, cam, T).image
+        dets = ColorStripeDetector([s.color for s in stripes]).detect(img)
+        named = assign_stripes(dets, stripes, cam, T, mast)
+        return named, {r.metrics.name: r.metrics for r in
+                       measure_mono(named, {s.name: s.height_m for s in stripes}, cam, T)}
+
+    stripes = default_stripes(shape.luff_m)
+    named, res = run_mono(shape, stripes)
+    check("mono: every stripe found and named", sorted(res) == sorted(s.name for s in stripes),
+          f"{sorted(res)}")
+    if res:
+        dc = max(abs(res[s.name].camber_pct - shape.truth(s.height_m)["camber_pct"]) for s in stripes if s.name in res)
+        dt = max(abs(res[s.name].twist_deg - shape.truth(s.height_m)["twist_deg"]) for s in stripes if s.name in res)
+        check("mono: camber within 1 %-chord on level stripes", dc < 1.0, f"max error {dc:.2f}")
+        check("mono: twist within 1 deg on level stripes", dt < 1.0, f"max error {dt:.2f} deg")
+
+    same = [StripeSpec(s.name, s.height_m, "red") for s in stripes]
+    named_same, _ = run_mono(shape, same)
+    order_ok = [d.name for d in sorted(named_same, key=lambda d: d.height_est_m)] == [s.name for s in same]
+    check("same-coloured stripes are told apart by height", order_ok and len(named_same) == 3,
+          f"{[(d.name, round(d.height_est_m, 2)) for d in named_same]}")
+
+    tilted = SailShape(leech_rise_m=(0.25, 0.25, 0.2))
+    T_a, T_b = default_stereo_poses(tilted)
+    det = ColorStripeDetector([s.color for s in stripes])
+    na = assign_stripes(det.detect(render_sail(tilted, stripes, cam, T_a).image), stripes, cam, T_a, mast)
+    nb = assign_stripes(det.detect(render_sail(tilted, stripes, cam, T_b).image), stripes, cam, T_b, mast)
+    st = {r.metrics.name: r.metrics for r in
+          measure_stereo(na, nb, {s.name: s.height_m for s in stripes}, mast, cam, T_a, cam, T_b)}
+    _, mo = run_mono(tilted, stripes)
+    check("stereo: every stripe fitted", len(st) == 3, f"{sorted(st)}")
+    if len(st) == 3 and len(mo) == 3:
+        tr = {s.name: tilted.truth(s.height_m) for s in stripes}
+        sc = max(abs(st[n].camber_pct - tr[n]["camber_pct"]) for n in st)
+        stw = max(abs(st[n].twist_deg - tr[n]["twist_deg"]) for n in st)
+        mtw = max(abs(mo[n].twist_deg - tr[n]["twist_deg"]) for n in mo)
+        check("stereo: camber within 1 %-chord on tilted stripes", sc < 1.0, f"max error {sc:.2f}")
+        check("stereo: twist within 1.25 deg on tilted stripes", stw < 1.25, f"max error {stw:.2f} deg")
+        check("stereo recovers the twist that mono's level-stripe assumption misses",
+              stw < mtw / 2, f"stereo {stw:.2f} vs mono {mtw:.2f} deg")
+
+    # A bent mast moves every luff off the configured straight mast line. The
+    # stereo fit frees the luff point, so it must both survive the bend and
+    # report it.
+    bent = SailShape(mast_bend_m=0.20, mast_side_m=0.08)
+    T_a, T_b = default_stereo_poses(bent)
+    na = assign_stripes(det.detect(render_sail(bent, stripes, cam, T_a).image), stripes, cam, T_a, mast)
+    nb = assign_stripes(det.detect(render_sail(bent, stripes, cam, T_b).image), stripes, cam, T_b, mast)
+    sb = {r.metrics.name: r for r in
+          measure_stereo(na, nb, {s.name: s.height_m for s in stripes}, mast, cam, T_a, cam, T_b)}
+    check("bent mast: every stripe fitted", len(sb) == 3, f"{sorted(sb)}")
+    if len(sb) == 3:
+        tr = {s.name: bent.truth(s.height_m) for s in stripes}
+        bc = max(abs(r.metrics.camber_pct - tr[n]["camber_pct"]) for n, r in sb.items())
+        bd = max(abs(r.metrics.draft_pct - tr[n]["draft_pct"]) for n, r in sb.items())
+        bt = max(abs(r.metrics.twist_deg - tr[n]["twist_deg"]) for n, r in sb.items())
+        off_err = []
+        for s in stripes:
+            dx, dy = bent.luff_offset(s.height_m / bent.luff_m)
+            r = sb[s.name]
+            off_err.append(np.hypot(r.extra["mast_fwd_m"] - (-dx), r.extra["mast_stbd_m"] - dy))
+        check("bent mast: camber within 1 %-chord", bc < 1.0, f"max error {bc:.2f}")
+        check("bent mast: draft within 4 %-chord", bd < 4.0, f"max error {bd:.2f}")
+        check("bent mast: twist within 1 deg", bt < 1.0, f"max error {bt:.2f} deg")
+        check("bent mast: bend measured within 3 cm at every stripe", max(off_err) < 0.03,
+              f"max error {100 * max(off_err):.1f} cm (bend 20 cm fwd, 8 cm side)")
+
+    # Targets on the mast measure the bend directly; stereo then pins each luff
+    # to that curve instead of solving for it.
+    from occnet.sail.mast import MastCurve, detect_markers, locate_markers
+    from occnet.sail.run import demo_markers
+
+    for kind, tol in (("band", 0.01), ("aruco", 0.02)):
+        spec = demo_markers(kind, bent.luff_m)
+        aim = (T_a[:3, 3] + T_b[:3, 3]) / 2
+        imgs = [render_sail(bent, stripes, cam, T, mast_markers=spec, face_toward=aim).image for T in (T_a, T_b)]
+        obs = [(cam, T, detect_markers(im, spec, cam, T, mast)) for im, T in zip(imgs, (T_a, T_b))]
+        for label, views in (("one camera", obs[:1]), ("two cameras", obs)):
+            pts = locate_markers(views, spec, mast)
+            err = [np.hypot(*(p.offset - np.array(bent.luff_offset(p.height_m / bent.luff_m)))) for p in pts]
+            check(f"{kind} mast markers, {label}: all found, bend within {100 * tol:.0f} cm",
+                  len(pts) == len(spec.markers) and max(err, default=1) < tol,
+                  f"{len(pts)}/{len(spec.markers)} found, max error {100 * max(err, default=1):.1f} cm")
+        if kind == "band":
+            curve = MastCurve.fit(locate_markers(obs, spec, mast), spec)
+            na = assign_stripes(det.detect(imgs[0]), stripes, cam, T_a, mast)
+            nb = assign_stripes(det.detect(imgs[1]), stripes, cam, T_b, mast)
+            sk = {r.metrics.name: r.metrics for r in
+                  measure_stereo(na, nb, {s.name: s.height_m for s in stripes}, mast, cam, T_a, cam, T_b,
+                                 mast_curve=curve)}
+            if len(sk) == 3 and len(sb) == 3:
+                kt = max(abs(m.twist_deg - tr[n]["twist_deg"]) for n, m in sk.items())
+                kc = max(abs(m.camber_pct - tr[n]["camber_pct"]) for n, m in sk.items())
+                check("luffs pinned to the marker curve: twist within 0.5 deg, camber within 1 %-chord",
+                      kt < 0.5 and kc < 1.0, f"twist {kt:.2f} deg (free luff {bt:.2f}), camber {kc:.2f}")
+            else:
+                check("luffs pinned to the marker curve: every stripe fitted", False, f"{sorted(sk)}")
+
+    from occnet.sail.mast import orientation_reliable
+
+    sq = np.array([[0, 0], [60, 0], [60, 60], [0, 60]], float)
+    check("marker tilt is trusted only when large and seen at an angle",
+          not orientation_reliable(sq, np.array([0, 0, 1.0]), np.array([0, 0, 1.0]))
+          and not orientation_reliable(sq / 3, np.array([0, 0.5, 0.866]), np.array([0, 0, 1.0]))
+          and orientation_reliable(sq, np.array([0, 0.5, 0.866]), np.array([0, 0, 1.0])),
+          "head-on or small -> not trusted; 60 px at 30 deg -> trusted")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = SailConfig.load("configs/sail.yaml")
+        cfg.save(f"{tmp}/sail.yaml")
+        check("sail.yaml parses and round-trips",
+              SailConfig.load(f"{tmp}/sail.yaml").to_dict() == cfg.to_dict(),
+              f"{len(cfg.stripes)} stripes, luff {cfg.luff_m} m")
+
+
 def test_config() -> None:
-    print("\n[8] configuration round-trip")
+    print("\n[10] configuration round-trip")
     import tempfile
 
     for name in ("configs/rig.yaml", "configs/rig-builtin.yaml"):
@@ -434,6 +578,7 @@ def main() -> int:
     test_tracking(spec)
     test_multiview()
     test_stereo_setup()
+    test_sail()
     test_config()
 
     print(f"\n{len(PASSES)} passed, {len(FAILS)} failed")

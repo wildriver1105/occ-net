@@ -27,6 +27,9 @@ dependencies = [
 
 [project.optional-dependencies]
 o3d = ["open3d>=0.18"]
+# YOLO stripe detector for `occnet sail`. Ultralytics is AGPL-3.0, so it stays
+# optional: the colour detector and all the geometry work without it.
+sail-yolo = ["ultralytics>=8.3"]
 
 [project.scripts]
 occnet = "occnet.cli:app"

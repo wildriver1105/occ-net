@@ -1,0 +1,70 @@
+# occnet sail — mainsail flying-shape measurement from draft stripes.
+#
+# Boat frame, metres: origin at the tack (mast at boom height), +x aft along
+# the boom, +y to starboard, +z up the mast. Measure the numbers below on the
+# boat with a tape; every metric downstream is only as good as they are.
+
+luff_m: 10.0                 # tack to head along the mast
+mast_base: [0.0, 0.0, 0.0]
+mast_top: null               # null = straight up, luff_m long; set it for a raked mast
+
+# Draft stripes, measured up the luff from the tack. The colour picks the
+# colour detector's HSV range (red, orange, yellow, green, blue, black);
+# same-coloured stripes are fine, they are told apart by height.
+stripes:
+  - {name: s25, height_m: 2.5, color: red,   width_m: 0.05}
+  - {name: s50, height_m: 5.0, color: blue,  width_m: 0.05}
+  - {name: s75, height_m: 7.5, color: green, width_m: 0.05}
+
+# Single camera (`occnet sail measure`): where it sits and what it looks at.
+# Put it below the boom, off the centreline, looking up at mid-sail.
+camera:
+  eye: [0.6, -2.2, -0.5]
+  target: [1.6, 1.2, 4.5]
+  up: [1.0, 0.0, 0.0]        # which boat direction appears as "up" in the image
+intrinsics: null             # e.g. data/calib/iphone.json from `occnet calib intrinsics`
+hfov_deg: 100.0              # only used when intrinsics is null
+
+# Two cameras (`occnet sail stereo`). Solve the rig first with
+# `occnet calib stereo`; only the reference camera's pose is entered here.
+# Put the baseline ACROSS the boat, never along the boom: stripes run along
+# the boom, so a fore-aft baseline makes their depth nearly unobservable.
+stereo:
+  rig: data/calib/rig.json
+  cameras: [builtin, iphone]
+  reference_pose:
+    eye: [0.6, -2.7, -0.5]
+    target: [1.6, 1.2, 4.5]
+    up: [1.0, 0.0, 0.0]
+
+detector: color              # color | yolo
+yolo_weights: null           # e.g. out/sail_yolo/stripes/weights/best.pt
+fit_degree: 3
+# Stereo: measure mast bend (each stripe's luff may move off the straight mast
+# line) instead of assuming a straight mast. Leave on unless the mast is known
+# straight; ignoring a 20 cm bend costs up to ~18% draft and 2.5 deg twist.
+fit_mast_bend: true
+
+# Targets on the mast for measuring bend directly (optional; delete the list to
+# turn off). With two or more found, `measure` and `stereo` print the bend, and
+# stereo pins each stripe's luff to it, which cuts the twist error ~4x versus
+# solving for the luff. Place them clear of the stripe heights (>= 0.5 m): on
+# the mast they sit in front of the luff and would hide the stripe's luff end.
+#   band:  coloured tape wrapped round the mast, 5 cm wide, a colour no stripe
+#          uses. Seen from any side; no ID, told apart by height. Recommended.
+#   aruco: printed markers (cv2.aruco, dictionary below) on small plates angled
+#          toward the camera. Need ~20+ px in the image, so 25 cm markers only
+#          reach ~60% up a 10 m mast from the deck.
+mast_markers:
+  kind: band
+  color: yellow
+  width_m: 0.05
+  markers:
+    - {id: 0, height_m: 1.25}
+    - {id: 1, height_m: 3.75}
+    - {id: 2, height_m: 6.25}
+    - {id: 3, height_m: 8.75}
+  dictionary: 4x4_50          # aruco only
+  size_m: 0.12                # aruco only: printed side length
+  mast_radius_m: 0.045        # aruco only: marker face to mast axis
+  luff_from_axis_m: [0.06, 0.0]   # sail track relative to the mast axis, boat x/y

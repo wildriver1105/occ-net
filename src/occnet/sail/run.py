@@ -1,0 +1,220 @@
+"""End-to-end runs: one frame, the synthetic demo, and scoring on a dataset."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from ..geometry import CameraModel
+from .config import SailConfig
+from .detect import assign_stripes
+from .mast import MastCurve, MastMarkers, MastPoint, detect_markers, locate_markers
+from .measure import SectionResult, measure_mono, measure_stereo
+from .model import MastLine, SailShape, StripeSpec
+
+
+@dataclass
+class MastBend:
+    """Mast bend measured from mast markers in one frame."""
+
+    points: list[MastPoint]
+    curve: MastCurve | None
+    n_expected: int
+
+    def summary(self, z_top: float) -> dict | None:
+        return self.curve.max_bend(z_top) if self.curve is not None else None
+
+
+def measure_mast(images: list[np.ndarray], views: list[tuple[CameraModel, np.ndarray]],
+                 spec: MastMarkers, luff: MastLine) -> MastBend | None:
+    """Find the mast markers in every view and fit the bend curve."""
+    if not spec.enabled:
+        return None
+    obs = [(cam, T, detect_markers(img, spec, cam, T, luff)) for img, (cam, T) in zip(images, views)]
+    points = locate_markers(obs, spec, luff)
+    return MastBend(points, MastCurve.fit(points, spec), len(spec.markers))
+
+
+def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector):
+    """One camera: stripe sections, detections, and mast bend if markers are configured.
+
+    Bend does not change the single-camera sections (each stripe is put in its
+    level plane by its own pixels, wherever the luff is), so it is only reported.
+    """
+    T = cfg.camera.matrix()
+    dets = detector.detect(image)
+    named = assign_stripes(dets, cfg.stripes, cam, T, cfg.mast)
+    bend = measure_mast([image], [(cam, T)], cfg.mast_markers, cfg.mast)
+    return measure_mono(named, cfg.heights, cam, T, cfg.fit_degree), dets, bend
+
+
+def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector):
+    """Two cameras. With mast markers found, each luff is pinned to their bend curve."""
+    (cam_a, T_a), (cam_b, T_b) = views
+    dets_a, dets_b = detector.detect(img_a), detector.detect(img_b)
+    na = assign_stripes(dets_a, cfg.stripes, cam_a, T_a, cfg.mast)
+    nb = assign_stripes(dets_b, cfg.stripes, cam_b, T_b, cfg.mast)
+    bend = measure_mast([img_a, img_b], views, cfg.mast_markers, cfg.mast)
+    res = measure_stereo(na, nb, cfg.heights, cfg.mast, cam_a, T_a, cam_b, T_b, cfg.fit_degree,
+                         fit_luff=cfg.fit_mast_bend, mast_curve=bend.curve if bend else None)
+    return res, dets_a, dets_b, bend
+
+
+@dataclass
+class Comparison:
+    method: str
+    name: str
+    truth: dict
+    measured: dict | None
+
+    def err(self, key: str) -> float | None:
+        if self.measured is None:
+            return None
+        return self.measured[key] - self.truth[key]
+
+
+def compare(method: str, results: list[SectionResult], truth: dict[str, dict]) -> list[Comparison]:
+    by = {r.metrics.name: r.metrics.to_dict() for r in results}
+    return [Comparison(method, n, t, by.get(n)) for n, t in truth.items()]
+
+
+def demo_markers(kind: str | None, luff_m: float = 10.0) -> MastMarkers:
+    """Mast targets for the demo: six bands, or ArUco plates where they stay readable."""
+    from .mast import MarkerSpec
+
+    if not kind:
+        return MastMarkers()
+    # Keep targets well clear of the stripe heights (25/50/75%): on the mast
+    # they sit in front of the luff and would hide the stripe's luff end.
+    if kind == "band":
+        hs = np.array([0.125, 0.375, 0.625, 0.875]) * luff_m
+        return MastMarkers("band", [MarkerSpec(i, float(h)) for i, h in enumerate(hs)], color="yellow")
+    if kind == "aruco":
+        # A 25 cm marker stays readable from the deck up to about 60% of the mast.
+        hs = np.array([0.12, 0.375, 0.6]) * luff_m
+        return MastMarkers("aruco", [MarkerSpec(i, float(h)) for i, h in enumerate(hs)], size_m=0.25)
+    raise ValueError(f"unknown marker kind {kind!r}")
+
+
+def demo_scene(rise_m: float = 0.0, bend_m: float = 0.0, markers: str | None = None):
+    """The reference synthetic scene: default sail, optional rising leech, mast bend, markers."""
+    from .render import default_camera, default_mono_pose, default_stereo_poses
+
+    shape = SailShape(leech_rise_m=(rise_m, rise_m, rise_m * 0.8), mast_bend_m=bend_m)
+    cfg = SailConfig(mast_markers=demo_markers(markers, shape.luff_m))
+    cam = default_camera()
+    return shape, cfg, cam, default_mono_pose(shape), default_stereo_poses(shape)
+
+
+def mast_truth(shape: SailShape, z: float) -> np.ndarray:
+    """True mast-axis offset from the straight line at height z, boat x/y."""
+    return np.array(shape.luff_offset(z / shape.luff_m))
+
+
+def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str | None = None,
+             seed: int = 0, bend_m: float = 0.0, markers: str | None = None):
+    """Render the reference scene, measure it every available way.
+
+    Returns the stripe comparisons and, when ``markers`` is set, a dict of
+    marker bend results per method (``mono``, ``stereo``) for checking.
+    """
+    import cv2
+
+    from .detect import ColorStripeDetector, YoloStripeDetector
+    from .measure import draw_results
+    from .render import RenderStyle, render_sail
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    shape, cfg, cam, T_mono, (T_a, T_b) = demo_scene(rise_m, bend_m, markers)
+    rng = np.random.default_rng(seed)
+    style = RenderStyle(noise_sigma=3.0)
+    mm = cfg.mast_markers if cfg.mast_markers.enabled else None
+    # ArUco plates are aimed at a point between the cameras, as you would rig them.
+    aim = (T_a[:3, 3] + T_b[:3, 3]) / 2
+    img_m = render_sail(shape, cfg.stripes, cam, T_mono, style, rng, mast_markers=mm, face_toward=aim).image
+    img_a = render_sail(shape, cfg.stripes, cam, T_a, style, rng, mast_markers=mm, face_toward=aim).image
+    img_b = render_sail(shape, cfg.stripes, cam, T_b, style, rng, mast_markers=mm, face_toward=aim).image
+    truth = {s.name: shape.truth(s.height_m) for s in cfg.stripes}
+
+    detectors = {"color": ColorStripeDetector([s.color for s in cfg.stripes])}
+    if weights:
+        detectors["yolo"] = YoloStripeDetector(weights)
+
+    bends = {}
+    if mm is not None:
+        bends["mono"] = measure_mast([img_m], [(cam, T_mono)], mm, cfg.mast)
+        bends["stereo"] = measure_mast([img_a, img_b], [(cam, T_a), (cam, T_b)], mm, cfg.mast)
+    curve = bends["stereo"].curve if "stereo" in bends else None
+
+    comps: list[Comparison] = []
+    for dname, det in detectors.items():
+        named = assign_stripes(det.detect(img_m), cfg.stripes, cam, T_mono, cfg.mast)
+        res_m = measure_mono(named, cfg.heights, cam, T_mono, cfg.fit_degree)
+        comps += compare(f"mono/{dname}", res_m, truth)
+        cv2.imwrite(str(out / f"mono_{dname}.png"), draw_results(img_m, res_m, None, f"mono / {dname}"))
+
+        na = assign_stripes(det.detect(img_a), cfg.stripes, cam, T_a, cfg.mast)
+        nb = assign_stripes(det.detect(img_b), cfg.stripes, cam, T_b, cfg.mast)
+        res_s = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree)
+        comps += compare(f"stereo/{dname}", res_s, truth)
+        pair = np.hstack([draw_results(img_a, res_s, None, f"stereo / {dname} (cam A)"), img_b])
+        cv2.imwrite(str(out / f"stereo_{dname}.png"), pair)
+        if curve is not None:
+            res_k = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree,
+                                   mast_curve=curve)
+            comps += compare(f"stereo+markers/{dname}", res_k, truth)
+    return comps, bends
+
+
+def evaluate_dataset(data_dir: str | Path, detector, split: str = "val", limit: int | None = None):
+    """Mono measurement on rendered dataset images, scored against their truth files."""
+    import cv2
+
+    from .measure import measure_mono
+
+    root = Path(data_dir)
+    files = sorted((root / "truth" / split).glob("*.json"))[:limit]
+    rows = []
+    kp_err = []
+    for f in files:
+        t = json.loads(f.read_text())
+        img = cv2.imread(str(root / "images" / split / f"{f.stem}.jpg"))
+        cam = CameraModel.from_dict(t["camera"])
+        T = np.array(t["T_boat_cam"])
+        stripes = [StripeSpec.from_dict(s) for s in t["stripes"]]
+        luff = float(t["shape"]["luff_m"])
+        mast = MastLine(top=np.array([0.0, 0.0, luff]))
+        named = assign_stripes(detector.detect(img), stripes, cam, T, mast)
+        res = {r.metrics.name: r for r in measure_mono(named, {s.name: s.height_m for s in stripes}, cam, T)}
+        for tr in t["truth"]:
+            r = res.get(tr["name"])
+            row = {"image": f.stem, "name": tr["name"], "found": r is not None}
+            if r is not None:
+                m = r.metrics
+                row.update(d_camber=m.camber_pct - tr["camber_pct"], d_draft=m.draft_pct - tr["draft_pct"],
+                           d_twist=m.twist_deg - tr["twist_deg"])
+                # Detection quality independent of geometry: mean distance from
+                # the true keypoints to the detected polyline.
+                from .measure import _point_to_polyline
+
+                kp = np.array(tr["keypoints_px"])
+                inside = (kp[:, 0] >= 0) & (kp[:, 0] < cam.width) & (kp[:, 1] >= 0) & (kp[:, 1] < cam.height)
+                if inside.sum() >= 2:
+                    kp_err.append(float(np.median(_point_to_polyline(kp[inside], r.detection.points_px))))
+            rows.append(row)
+    return rows, kp_err
+
+
+def summarize(rows: list[dict], kp_err: list[float]) -> dict:
+    found = [r for r in rows if r["found"]]
+    s = {"stripes": len(rows), "found_pct": 100 * len(found) / max(len(rows), 1),
+         "keypoint_px_median": float(np.median(kp_err)) if kp_err else float("nan")}
+    for k in ("d_camber", "d_draft", "d_twist"):
+        v = np.abs([r[k] for r in found]) if found else np.array([np.nan])
+        s[f"{k}_median"] = float(np.median(v))
+        s[f"{k}_p90"] = float(np.percentile(v, 90))
+    return s

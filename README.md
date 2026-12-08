@@ -254,6 +254,200 @@ uv run occnet export --kind points --out out/scene_points.ply
 
 ---
 
+## Sail shape — `occnet sail`
+
+Measures a mainsail's flying shape from its **draft stripes**, the way racing
+programmes do (the VSPARS approach): find each stripe in the image, place it in
+3D, and report per stripe the numbers a sailmaker uses.
+
+| Metric | Meaning |
+|---|---|
+| camber % | deepest point of the stripe from its chord, as % of chord |
+| draft % | where that deepest point sits, % of chord from the luff |
+| twist ° | chord angle from the boom line, positive = leech to starboard |
+| entry / exit ° | angle of the stripe to its chord at the luff / leech |
+
+It does **not** use the occupancy grid. A sail is a thin, smooth, moving
+membrane whose camber is a few centimetres on a metres-long chord; voxels at 3–5
+cm cannot resolve that, and free-space carving erodes thin surfaces. Stripes
+give a handful of well-defined curves instead, and geometry does the rest.
+
+### Coordinates and config
+
+Everything is in a **boat frame**: origin at the tack (mast at boom height),
+**+x aft along the boom, +y to starboard, +z up the mast**, metres.
+`configs/sail.yaml` holds the luff length, each stripe's height up the luff and
+colour, and where the camera sits (a position and a point it looks at — what
+you can measure on deck with a tape). Calibrate the camera's intrinsics with
+`occnet calib intrinsics` and point `intrinsics:` at the result; without it a
+plain pinhole at `hfov_deg` is assumed and metrics are rough.
+
+### Three ways to measure
+
+```bash
+uv run occnet sail demo --bend 0.2              # synthetic sail with known shape, no camera needed
+uv run occnet sail measure clip.mp4 -o out/sail.mp4 --csv out/sail.csv          # one camera
+uv run occnet sail stereo left.mp4 right.mp4 -o out/sail_stereo.png             # two cameras
+```
+
+- **One camera** (`measure`) assumes every stripe flies **level** at its luff
+  height, so each pixel ray meets exactly one 3D point. Cheap and robust, but
+  blind to a stripe whose leech end rises or drops: in the demo a 20 cm rise
+  becomes a ~1.8° twist error.
+- **Two cameras** (`stereo`) fit each stripe as a whole — plane tilt, chord,
+  camber line and luff position — to both images at once, so the plane is
+  solved rather than assumed. Calibrate the pair with `occnet calib stereo`
+  first.
+- **Mast bend.** One camera takes each luff point from the image, so bend
+  barely affects it. Two cameras fit the luff point too (`fit_mast_bend: true`,
+  the default) and report it as the mast's offset from the straight
+  tack-to-head line at each stripe, i.e. a measured bend curve. Pinning the
+  luff to a straight mast instead turns a 20 cm bend into up to 18% draft,
+  2.4% camber and 2.5° twist error at the top stripe; fitting it keeps those
+  under 2%, 0.4% and 1°, and recovers the bend itself to ~2 cm. For a denser,
+  more precise curve, put targets on the mast (next section).
+- **Detectors.** `--detector color` thresholds the configured stripe colours;
+  no training, fine for clean footage. `--detector yolo` uses a YOLO pose model
+  that predicts 11 luff-to-leech keypoints per stripe, for glare, shadows and
+  creases. Stripes are told apart by **height, not colour** (the luff end of a
+  stripe touches the mast, and where that ray meets the mast gives its height),
+  so same-coloured stripes work with either detector.
+
+Two placement rules matter more than anything else:
+
+- **Put a stereo baseline across the boat, never along the boom.** Stripes run
+  fore and aft, so a fore-aft baseline makes the epipolar lines run along the
+  stripes and their depth is barely observable. In testing that turned a 0.1°
+  twist error into 15°.
+- **Accuracy is about one pixel's footprint divided by the chord.** A 1280 px,
+  100° camera sees ~1.3 cm per pixel at 7.5 m; on a 1.4 m top-stripe chord that
+  is ~1% camber. Fill the frame with the sail, or add a camera for the head.
+
+### Measured on synthetic ground truth
+
+`occnet sail demo --rise 0.2 [--bend 0.2]` (stripes not flying level, image
+noise σ=3, worst of the three stripes):
+
+| Method | camber error | draft error | twist error |
+|---|---|---|---|
+| one camera, straight mast | ≤ 0.95 %-chord | ≤ 1.6 %-chord | ≤ 1.8° (misses the rise) |
+| two cameras, straight mast | ≤ 0.52 %-chord | ≤ 1.9 %-chord | ≤ 0.77° |
+| one camera, 20 cm mast bend | ≤ 0.70 %-chord | ≤ 3.0 %-chord | ≤ 2.3° (misses the rise) |
+| two cameras, 20 cm mast bend | ≤ 0.34 %-chord | ≤ 2.2 %-chord | ≤ 0.76° |
+
+Most of the two-camera twist error sits on the top stripe, where one pixel is
+~1.3 cm and the chord is 1.4 m (see the resolution rule above).
+
+Draft carries a ~1–2% bias from fitting a smooth cubic camber line to the
+synthetic NACA section; camber and twist do not.
+
+### Mast bend from targets on the mast
+
+Stripes only sample the mast where they meet the luff. Targets on the mast
+itself measure the bend directly, with one camera or two, and stereo then pins
+each stripe's luff to that curve instead of solving for it:
+
+```bash
+uv run occnet sail demo --bend 0.2 --markers band    # or --markers aruco
+```
+
+No special hardware: either works with `mast_markers` in `configs/sail.yaml`.
+
+- **Tape bands (`kind: band`, recommended).** 5 cm of coloured tape wrapped
+  once round the mast, in a colour no stripe uses. A cylinder looks the same
+  from every side, and the middle of its silhouette across the mast is the
+  mast axis, so there is no offset to correct. Bands carry no ID; like stripes
+  they are named by height.
+- **ArUco markers (`kind: aruco`).** Printed squares with an ID and four
+  sub-pixel corners. A flat marker seen edge-on is unreadable, so each goes on a
+  small plate angled toward the camera, and its centre is stepped back one mast
+  radius to the axis. They need ~20 px in the image: 25 cm markers reach only
+  ~60% up a 10 m mast from the deck.
+
+Each target sits at a known height, so its pixel ray fixes its horizontal
+position (two rays with two cameras); minus the straight mast line, that is the
+bend there. A quadratic through the targets (cubic from five up), anchored at
+the gooseneck, gives the curve, and `max bend` is its largest deflection from
+the tack-to-head line, the number riggers quote.
+
+Keep targets at least 0.5 m from any stripe height: on the mast they sit in
+front of the luff and hide the stripe's luff end.
+
+Measured with a 20 cm forward bend (`--rise 0.2`, noise σ=3):
+
+| | bend error per target | max bend | stereo twist error (mean / worst) |
+|---|---|---|---|
+| 4 bands, one camera | ≤ 0.5 cm | 20.0 cm | — |
+| 4 bands, two cameras | ≤ 0.4 cm | 20.0 cm | 0.09° / 0.23° (luff pinned) |
+| 3 ArUco 25 cm, one camera | ≤ 0.8 cm | 20.4 cm | — |
+| 3 ArUco 25 cm, two cameras | ≤ 0.5 cm | 20.0 cm | — |
+| no targets, two cameras | ~2 cm (at stripes) | — | 0.39° / 0.77° (luff fitted) |
+
+Pinning the luff to the targets cuts the stereo twist error about four times;
+camber is unchanged and draft about 0.4 %-chord worse (36 fits over four seeds
+and three sail shapes).
+
+**Tilt from the marker's distortion.** An ArUco square's perspective distortion
+gives its full orientation (PnP), so in principle it tells which way that part
+of the mast faces and how it leans. In practice it is only trustworthy when the
+marker is large in the image (≥ 40 px a side) **and** seen at an angle (≥ 15°
+off head-on). Head-on, small rotations barely change the image, so the pose is
+ambiguous: on synthetic markers, 5–27° errors head-on versus 0.1–3° at 20–50°
+obliquity, and 6–66° once a marker is under ~30 px. occnet reports a marker's
+facing direction only when both conditions hold, and otherwise ignores the
+orientation. Bands give none. For mast lean or rotation, the positions of
+several targets are the better measurement: a straight line through them is
+the lean, and their curve is the bend.
+
+### Training the YOLO stripe detector
+
+Needs the optional `sail-yolo` extra. **Ultralytics is AGPL-3.0**: it is kept
+optional so the rest of occnet stays Apache-2.0, but a product that ships the
+YOLO detector needs an Ultralytics licence or another detector.
+
+```bash
+uv sync --extra sail-yolo
+uv run occnet sail synth --n 3000 --val 300     # randomised sails -> data/sail_synth (~36 s)
+uv run occnet sail train --epochs 30            # -> out/sail_yolo/stripes/weights/best.pt
+uv run occnet sail eval -d yolo -w out/sail_yolo/stripes/weights/best.pt
+```
+
+`synth` randomises sail size and shape, cloth, sky, lighting, stripe count,
+colour and width, and camera placement, and writes exact ground truth next to
+every label, so `eval` scores the whole chain (detection → camber, draft,
+twist), not just keypoint error. Synthetic data only gets a detector started:
+real footage has creases, reflections, battens and crew that a renderer does
+not. Label real frames in the same YOLO pose format (one class, 11 keypoints,
+luff first), add them to `data/sail_synth/images|labels`, and fine-tune.
+
+First result, yolo11n-pose, 30 epochs on 3000 synthetic images (MPS, about an
+hour), scored by `eval` on the 300 validation images (866 stripes) next to the
+colour detector:
+
+| Detector | stripes found | camber error median / p90 | twist error median / p90 |
+|---|---|---|---|
+| colour | 86% | 0.38 / 2.17 %-chord | 0.81° / 3.46° |
+| YOLO pose | 97% | 1.12 / 3.43 %-chord | 1.14° / 3.44° |
+
+YOLO finds the stripes the colour threshold misses (glare, shadow, dull
+colours; keypoints land within 1.3 px median), but 11 keypoints sample the
+camber curve more coarsely than a traced colour mask, so camber is less
+precise. The colour scores also cover only the easier stripes it found. A
+sensible combination: YOLO to find and name a stripe, then a local colour or
+edge trace inside its box for the curve.
+
+### Limits
+
+- Validated on synthetic sails only. No real sail footage has been measured yet.
+- Without mast targets, bend is measured only where stripes are, from their
+  luff ends. The bend curve is a polynomial in height, so a mast with a kink
+  (e.g. at the spreaders) is smoothed.
+- Stripe heights must be measured on the sail; they anchor every section.
+- Mainsail only. A headsail needs its forestay as the luff line instead of the
+  mast.
+
+---
+
 ## Configuration
 
 `configs/rig.yaml` is the single source of truth; `-c` selects a different one.
@@ -305,25 +499,36 @@ src/occnet/
   depth/          Monocular metric depth (Depth Anything V2), calibrated stereo
   fusion/         Depth lifting, log-odds voxel grid, marching cubes
   viz/            Rerun logging
+  sail/           Sail flying shape from draft stripes (`occnet sail`)
+    model.py        Parametric mainsail with exact ground truth, boat frame
+    render.py       Synthetic stripe images for tests and training
+    detect.py       Colour and YOLO stripe detectors, naming stripes by height
+    measure.py      One-camera (level stripes) and two-camera (fitted plane) sections
+    section.py      Camber, draft, twist, entry/exit from a section
+    mast.py         Mast targets (tape bands, ArUco) and the bend curve
+    dataset.py      YOLO pose dataset writer and training call
 scripts/
   selftest.py     Synthetic end-to-end validation — no cameras needed
 configs/
   rig.yaml            Insta360 GO 3 + iPhone
   rig-builtin.yaml    MacBook built-in + iPhone (fallback)
+  sail.yaml           Sail, draft stripes and camera placement for `occnet sail`
 ```
 
 ## Self-test
 
 Validates intrinsics recovery, extrinsics recovery, depth lifting, occupancy
-fusion, mesh extraction, and config round-tripping against synthetic ground
-truth. No hardware required.
+fusion, mesh extraction, sail-shape measurement, and config round-tripping
+against synthetic ground truth. No hardware required.
 
 ```bash
 uv run python scripts/selftest.py
 ```
 
-Current: 23 checks, all passing — focal length recovered to 0.12%, stereo
-baseline to 0.01 mm, rotation to 0.004°.
+Current: 70 checks, all passing — focal length recovered to 0.12%, stereo
+baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
+one camera, twist to under 1.25° from two, and a 20 cm mast bend
+recovered to under 3 cm from the stripes, or under 1 cm from mast targets.
 
 ## Conventions
 
