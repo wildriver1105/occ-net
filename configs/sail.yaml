@@ -44,6 +44,16 @@ stereo:
 
 detector: color              # color | yolo
 yolo_weights: null           # e.g. out/sail_yolo/stripes/weights/best.pt
+# Built-in stripe colours: red, orange, yellow, green, blue, black, and amber
+# (orange-yellow tape as it really looks on cloth, sunlit or shaded). For tape
+# none of them match, name your own HSV ranges (OpenCV: H 0-180) and use the
+# name in `stripes:`, mast bands or the boom band. Sample the tape on the sail
+# in sun and in shade.
+stripe_colors: {}
+#  teal_tape: [[[80, 80, 80], [95, 255, 255]]]
+# Drop stripe-coloured curves whose surroundings are more saturated than this
+# (0-255): sailcloth is grey, sky, water and skin are not. null: off.
+stripe_background_max_saturation: null
 fit_degree: 3
 # Stereo: measure mast bend (each stripe's luff may move off the straight mast
 # line) instead of assuming a straight mast. Leave on unless the mast is known

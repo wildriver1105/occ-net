@@ -144,6 +144,13 @@ class SailConfig:
     stereo: StereoSetup = field(default_factory=StereoSetup)
     detector: str = "color"
     yolo_weights: str | None = None
+    # Stripe tape that no built-in colour matches: name -> [[h,s,v] low, [h,s,v] high]
+    # pairs (OpenCV HSV, H 0-180). Stripes, mast bands and the boom band can then
+    # use the name. Sample the tape on the cloth, in sun and in shade.
+    stripe_colors: dict = field(default_factory=dict)
+    # Keep only stripe curves with grey surroundings (HSV saturation below this,
+    # 0-255): drops sky, water and skin in the stripe's colour. None: off.
+    stripe_background_max_saturation: float | None = None
     fit_degree: int = 3
     # Stereo only: let each stripe's luff point move off the straight mast
     # line, which measures mast bend instead of assuming it away. Costs some
@@ -244,6 +251,9 @@ class SailConfig:
             "stereo": _stereo_to_dict(self.stereo),
             "detector": self.detector,
             "yolo_weights": self.yolo_weights,
+            "stripe_colors": {k: [[list(map(int, lo)), list(map(int, hi))] for lo, hi in v]
+                              for k, v in self.stripe_colors.items()},
+            "stripe_background_max_saturation": self.stripe_background_max_saturation,
             "fit_degree": self.fit_degree,
             "fit_mast_bend": self.fit_mast_bend,
             "mast_markers": self.mast_markers.to_dict(),
@@ -256,6 +266,11 @@ class SailConfig:
 
     @classmethod
     def from_dict(cls, d: dict) -> "SailConfig":
+        from .detect import register_colors
+
+        colors = d.get("stripe_colors") or {}
+        register_colors(colors)  # names must exist before stripes, bands or the boom use them
+        bg = d.get("stripe_background_max_saturation")
         stereo = _stereo_from_dict(d.get("stereo"))
         luff = float(d.get("luff_m", 10.0))
         return cls(
@@ -272,6 +287,8 @@ class SailConfig:
             stereo=stereo,
             detector=d.get("detector", "color"),
             yolo_weights=d.get("yolo_weights"),
+            stripe_colors=colors,
+            stripe_background_max_saturation=float(bg) if bg is not None else None,
             fit_degree=int(d.get("fit_degree", 3)),
             fit_mast_bend=bool(d.get("fit_mast_bend", True)),
             mast_markers=MastMarkers.from_dict(d.get("mast_markers")),

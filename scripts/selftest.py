@@ -10,6 +10,7 @@ fusion. Run it after touching anything in calib/, fusion/, or geometry.py.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -756,6 +757,107 @@ def test_calibration() -> None:
     check("mast-band-coloured blobs 60 cm long are not taken for 5 cm bands", not found, f"{len(found)} found")
 
 
+def test_imageplane() -> None:
+    print("\n[9d] sections read off the image (no camera pose), as on real photos")
+    import tempfile
+
+    from occnet.sail.config import SailConfig
+    from occnet.sail.detect import COLOR_RANGES, ColorStripeDetector
+    from occnet.sail.imageplane import compare, load_sailemetry, read_image
+
+    Wi, Hi = 1600, 1200
+    img = np.zeros((Hi, Wi, 3), np.uint8)
+    img[:] = (200, 140, 60)  # saturated blue sky
+    sail = np.array([[1450, 250], [60, 640], [150, 1100], [1500, 1150]], np.int32)
+    cv2.fillPoly(img, [sail], (70, 70, 72))  # grey-black cloth
+    amber = cv2.cvtColor(np.uint8([[[15, 150, 230]]]), cv2.COLOR_HSV2BGR)[0, 0].tolist()
+
+    def section(luff, chord, twist_deg, depth, draft):
+        m = (1 - draft) / draft  # t (1-t)^m peaks at t = draft
+        t = np.linspace(0, 1, 200)
+        f = t * (1 - t) ** m
+        y = depth * f / f.max()
+        th = np.radians(twist_deg)
+        u = np.array([-np.cos(th), np.sin(th)])  # luff on the right, leech down-left for + twist
+        n = np.array([u[1], -u[0]])  # camber bulges up in the image
+        return np.asarray(luff, float) + chord * (t[:, None] * u + y[:, None] * n)
+
+    truth = [  # bottom to top: (luff px, chord px, twist deg, depth, draft)
+        ((1390, 980), 1050, 6.0, 0.10, 0.40),
+        ((1330, 700), 800, 11.0, 0.11, 0.38),
+        ((1280, 450), 520, 17.0, 0.07, 0.33),
+    ]
+    for tr in truth:
+        cv2.polylines(img, [section(*tr).astype(np.int32)], False, amber, 9, cv2.LINE_AA)
+    # A shroud crossing all three stripes, and an amber ribbon flying in the sky.
+    cv2.line(img, (700, 1200), (1050, 100), (25, 25, 25), 14, cv2.LINE_AA)
+    rib = section((1500, 150), 1200, 3.0, 0.06, 0.45)
+    cv2.polylines(img, [rib.astype(np.int32)], False, amber, 9, cv2.LINE_AA)
+
+    def read(join=0.03, bg=70.0, first="lower"):
+        det = ColorStripeDetector(["amber"], join_gap_frac=join, background_max_saturation=bg)
+        return read_image(img, det, 3, luff="right", first=first, scale=0.5)
+
+    cut = read(join=0.0)
+    ok_cut = all(s.chord_px < 0.9 * tr[1] for s, tr in zip(cut, truth)) or len(cut) < 3
+    check("a shroud across the stripes cuts them when pieces are not joined", ok_cut,
+          f"chords {[round(s.chord_px) for s in cut]} px vs {[t[1] for t in truth]}")
+    secs = read()
+    chord_err = [abs(s.chord_px / tr[1] - 1) * 100 for s, tr in zip(secs, truth)]
+    check("joined across the shroud, each stripe's full chord within 2%",
+          len(secs) == 3 and max(chord_err) < 2, f"{len(secs)} stripes, chord errors {np.round(chord_err, 1)}%")
+    if len(secs) == 3:
+        de = [abs(s.depth_pct - tr[3] * 100) for s, tr in zip(secs, truth)]
+        dr = [abs(s.draft_pct - tr[4] * 100) for s, tr in zip(secs, truth)]
+        tw = [abs(s.twist_deg - tr[2]) for s, tr in zip(secs, truth)]
+        check("depth within 0.3 points, draft within 2.5 points, twist within 0.3 deg",
+              max(de) < 0.3 and max(dr) < 2.5 and max(tw) < 0.3,
+              f"depth {np.round(de, 2)}, draft {np.round(dr, 1)}, twist {np.round(tw, 2)}")
+    noisy = read(bg=None)
+    sky = [s for s in noisy if s.points_px[:, 1].mean() < 300]
+    check("an amber ribbon against the sky is taken for a stripe without the background check, not with it",
+          bool(sky) and all(s.points_px[:, 1].mean() > 300 for s in secs),
+          f"{len(sky)} sky curve(s) without, {sum(s.points_px[:, 1].mean() < 300 for s in secs)} with")
+    up = read(first="upper")
+    check("--first upper numbers from the top stripe",
+          len(up) == 3 and abs(up[0].twist_deg - truth[2][2]) < 0.5 and abs(secs[0].twist_deg - truth[0][2]) < 0.5)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = ["date,Image Name," + ",".join(f"Stripe {k} {c}" for k in (1, 2, 3) for c in
+                ("Twist (deg)", "Max Depth (%)", "Depth Location (%)", "Entry Angle (deg)", "Exit Angle (deg)"))]
+        ours = {}
+        rng = np.random.default_rng(3)
+        for i in range(12):
+            name = f"IMG{i:03d}.JPG"
+            jit = rng.normal(0, 0.05, 3)
+            ours[name] = [type(s)(**{**s.__dict__}) for s in secs]
+            vals = []
+            for s, j in zip(ours[name], jit):
+                s.twist_deg += 2 * np.sin(i / 2) + j
+                vals += [s.twist_deg - 4.0, s.depth_pct, s.draft_x_pct, s.entry_deg - 4.0, s.exit_deg - 4.0]
+            rows.append(f"t,{name}," + ",".join(f"{v:.3f}" for v in vals))
+        Path(f"{tmp}/ref.csv").write_text("\n".join(rows) + "\n")
+        ref = load_sailemetry(f"{tmp}/ref.csv")
+        cmp = compare(ours, ref, 3)
+        tw = [r for r in cmp if r["metric"] == "twist_deg"]
+        check("a Sailemetry CSV is read and its twist zero recovered as the offset",
+              len(ref) == 12 and len(tw) == 3 and all(abs(r["offset"] - 4.0) < 1e-3 and r["r_5"] > 0.99 for r in tw),
+              f"offsets {[round(r['offset'], 3) for r in tw]}, r {[round(r['r_5'], 3) for r in tw]}")
+
+        d = SailConfig().to_dict()
+        d["stripe_colors"] = {"teal_tape": [[[80, 80, 80], [95, 255, 255]]]}
+        d["stripe_background_max_saturation"] = 60
+        d["stripes"] = [{**s, "color": "teal_tape"} for s in d["stripes"]]
+        Path(f"{tmp}/sail.yaml").write_text(__import__("yaml").safe_dump(d))
+        cfg = SailConfig.load(f"{tmp}/sail.yaml")
+        ok = "teal_tape" in COLOR_RANGES and cfg.to_dict()["stripe_colors"] == d["stripe_colors"]
+        try:
+            ColorStripeDetector(["teal_tape"])
+        except ValueError:
+            ok = False
+        check("a sail's own stripe colour, from its config, works by name and round-trips", ok)
+
+
 def test_config() -> None:
     print("\n[10] configuration round-trip")
     import tempfile
@@ -789,6 +891,7 @@ def main() -> int:
     test_sail()
     test_jib()
     test_calibration()
+    test_imageplane()
     test_config()
 
     print(f"\n{len(PASSES)} passed, {len(FAILS)} failed")

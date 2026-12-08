@@ -36,7 +36,31 @@ COLOR_RANGES: dict[str, list[tuple[tuple[int, int, int], tuple[int, int, int]]]]
     "green": [((38, 70, 40), (88, 255, 255))],
     "blue": [((95, 160, 40), (130, 255, 255))],
     "black": [((0, 0, 0), (180, 90, 55))],
+    # Orange-yellow tape as it looks on real cloth: paler than "orange" where
+    # sun washes it out, darker where the sail shades it. Overlaps orange and
+    # yellow, so use it instead of them, not with them.
+    "amber": [((6, 55, 90), (28, 255, 255))],
 }
+
+
+def register_colors(ranges: dict | None) -> None:
+    """Add or replace named HSV ranges, e.g. from a sail's ``stripe_colors``.
+
+    ``ranges`` maps a name to a list of ``[[h, s, v], [h, s, v]]`` low/high
+    pairs (OpenCV HSV: H 0-180). The detector, mast bands and boom band all
+    read colours by name, so a sail whose tape matches no built-in colour gets
+    one name everywhere.
+    """
+    for name, rs in (ranges or {}).items():
+        pairs = []
+        for lo, hi in rs:
+            lo, hi = tuple(int(v) for v in lo), tuple(int(v) for v in hi)
+            if len(lo) != 3 or len(hi) != 3:
+                raise ValueError(f"colour {name!r}: each range needs [h, s, v] low and high")
+            pairs.append((lo, hi))
+        if not pairs:
+            raise ValueError(f"colour {name!r} has no ranges")
+        COLOR_RANGES[str(name)] = pairs
 
 
 @dataclass
@@ -127,6 +151,81 @@ def _longest_skeleton_path(skel: np.ndarray) -> np.ndarray | None:
     return np.stack([xs[path], ys[path]], axis=1).astype(np.float64)
 
 
+def _end_dir(pts: np.ndarray, at_end: bool) -> np.ndarray:
+    """Unit direction leaving the polyline at its last (or first) point.
+
+    Taken over the last ~10% of the curve (6-30 px), not the last few pixels:
+    where a crossing line cuts a stripe at a slant, its skeleton's final pixels
+    hook sideways.
+    """
+    p = pts[::-1] if at_end else pts  # p[0] is the end in question
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+    reach = float(np.clip(0.1 * arc[-1], 6.0, 30.0))
+    k = int(min(np.searchsorted(arc, reach), len(p) - 1))
+    d = p[0] - p[max(k, 1)]
+    return d / (np.linalg.norm(d) + 1e-9)
+
+
+def join_broken(paths: list[np.ndarray], max_gap_px: float, max_turn_deg: float = 25.0,
+                width_px: float = 0.0) -> list[np.ndarray]:
+    """Join pieces of one stripe that something crossing it cut apart.
+
+    A shroud, a sheet, a batten pocket or lettering over a stripe splits its
+    mask in two, and each half alone has the wrong chord. Two pieces are one
+    stripe when an end of one is within ``max_gap_px`` of an end of the other
+    and the curve carries on through the gap: the two end directions within
+    ``max_turn_deg`` of each other, the gap leading forward, and the far end no
+    further off the near end's line than the gap allows at that angle plus the
+    tape's width (a slanting cut leaves the two skeleton ends on opposite edges
+    of the tape). Different stripes lie side by side rather than end to end, so
+    they fail. The closest, straightest pair is joined first, until none is left.
+    """
+    segs = [np.asarray(p, float) for p in paths if len(p) >= 2]
+    tan = np.tan(np.radians(max_turn_deg))
+    cos_max = np.cos(np.radians(max_turn_deg))
+    while True:
+        best = None
+        for i in range(len(segs)):
+            for j in range(i + 1, len(segs)):
+                for ra in (False, True):
+                    for rb in (False, True):
+                        a = segs[i][::-1] if ra else segs[i]  # a's end meets b's start
+                        b = segs[j][::-1] if rb else segs[j]
+                        gap = b[0] - a[-1]
+                        g = float(np.linalg.norm(gap))
+                        if g > max_gap_px:
+                            continue
+                        ta, tb = _end_dir(a, True), -_end_dir(b, False)
+                        cos = float(ta @ tb)
+                        t = (ta + tb) / (np.linalg.norm(ta + tb) + 1e-9)  # mean direction through the gap
+                        along = float(gap @ t)
+                        side = abs(float(gap[0] * t[1] - gap[1] * t[0]))
+                        if cos < cos_max or along < -width_px or side > width_px + max(along, 0.0) * tan:
+                            continue
+                        score = g / max_gap_px + (1 - cos)
+                        if best is None or score < best[0]:
+                            best = (score, i, j, np.vstack([a, b]))
+        if best is None:
+            return segs
+        _, i, j, merged = best
+        segs = [s for k, s in enumerate(segs) if k not in (i, j)] + [merged]
+
+
+def _side_saturation(sat: np.ndarray, pts: np.ndarray, offset_px: float) -> float:
+    """Median HSV saturation a little to either side of a curve."""
+    d = np.gradient(pts, axis=0)
+    n = np.stack([-d[:, 1], d[:, 0]], 1)
+    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-9
+    h, w = sat.shape
+    vals = []
+    for s in (1.0, -1.0):
+        q = np.round(pts + s * offset_px * n).astype(int)
+        ok = (q[:, 0] >= 0) & (q[:, 1] >= 0) & (q[:, 0] < w) & (q[:, 1] < h)
+        vals.append(sat[q[ok, 1], q[ok, 0]])
+    v = np.concatenate(vals)
+    return float(np.median(v)) if len(v) else 255.0
+
+
 def _smooth(pts: np.ndarray, window: int) -> np.ndarray:
     if len(pts) < window * 2 + 1 or window < 1:
         return pts
@@ -141,7 +240,15 @@ class ColorStripeDetector:
     """Stripes as thin, elongated blobs of a known colour."""
 
     def __init__(self, colors: list[str], n_points: int = 40, min_length_px: float = 25.0,
-                 min_elongation: float = 4.0):
+                 min_elongation: float = 4.0, join_gap_frac: float = 0.03,
+                 background_max_saturation: float | None = None):
+        """
+        ``join_gap_frac``: pieces of a stripe cut by a crossing line are joined
+        across gaps up to this fraction of the image's larger side (0: never).
+        ``background_max_saturation``: if set, keep only curves whose
+        surroundings are greyer than this (HSV saturation, 0-255). Sailcloth,
+        white, grey or black, is grey; sky, water and skin are not.
+        """
         unknown = [c for c in colors if c not in COLOR_RANGES]
         if unknown:
             raise ValueError(f"unknown stripe colour(s) {unknown}; known: {sorted(COLOR_RANGES)}")
@@ -149,6 +256,8 @@ class ColorStripeDetector:
         self.n_points = n_points
         self.min_length_px = min_length_px
         self.min_elongation = min_elongation
+        self.join_gap_frac = join_gap_frac
+        self.background_max_saturation = background_max_saturation
 
     def mask(self, image: np.ndarray, color: str) -> np.ndarray:
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
@@ -161,12 +270,16 @@ class ColorStripeDetector:
         from skimage.morphology import skeletonize
 
         out: list[StripeDetection] = []
+        sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[..., 1] if self.background_max_saturation is not None else None
+        max_gap = self.join_gap_frac * max(image.shape[:2])
         for color in self.colors:
             m = self.mask(image, color)
             n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+            pieces = []  # (path, width) of every elongated component
             for i in range(1, n):
                 x, y, w, h, area = stats[i]
-                if max(w, h) < self.min_length_px:
+                # Short pieces may be halves of a cut stripe, so judge length after joining.
+                if max(w, h) < min(self.min_length_px, 8.0):
                     continue
                 comp = labels[y:y + h, x:x + w] == i
                 path = _longest_skeleton_path(skeletonize(comp))
@@ -174,10 +287,20 @@ class ColorStripeDetector:
                     continue
                 length = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
                 width = area / max(length, 1.0)
-                if length < self.min_length_px or length / max(width, 1.0) < self.min_elongation:
+                if length / max(width, 1.0) < self.min_elongation:
                     continue
                 path += [x, y]
                 path = _smooth(path, window=max(1, int(width)))
+                if sat is not None and _side_saturation(sat, path, 2 * width + 3) > self.background_max_saturation:
+                    continue
+                pieces.append((path, width, length))
+            if max_gap > 0 and len(pieces) > 1:
+                lw = sum(w * l for _, w, l in pieces) / max(sum(l for _, _, l in pieces), 1.0)
+                joined = join_broken([p for p, _, _ in pieces], max_gap, width_px=1.5 * lw)
+                pieces = [(p, lw, float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())) for p in joined]
+            for path, width, length in pieces:
+                if length < self.min_length_px:
+                    continue
                 out.append(StripeDetection(
                     points_px=resample_polyline(path, self.n_points),
                     confidence=1.0, color=color, source="color",
@@ -226,9 +349,10 @@ class YoloStripeDetector:
 
 
 def make_detector(kind: str, stripes: list[StripeSpec], weights: str | Path | None = None,
-                  device: str | None = None):
+                  device: str | None = None, background_max_saturation: float | None = None):
     if kind == "color":
-        return ColorStripeDetector([s.color for s in stripes if s.color != "any"])
+        return ColorStripeDetector([s.color for s in stripes if s.color != "any"],
+                                   background_max_saturation=background_max_saturation)
     if kind == "yolo":
         if not weights:
             raise ValueError("--detector yolo needs --weights (train one with `occnet sail train`)")

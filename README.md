@@ -326,6 +326,75 @@ Two placement rules matter more than anything else:
   100° camera sees ~1.3 cm per pixel at 7.5 m; on a 1.4 m top-stripe chord that
   is ~1% camber. Fill the frame with the sail, or add a camera for the head.
 
+### Real photos with no camera pose — `occnet sail image`
+
+A camera clamped under the boom or on the deck, looking straight up the sail
+with its lens roughly parallel to the stripes, needs no pose at all. Each
+stripe's plane is then nearly parallel to the image, so its image is a scaled
+copy of the section, and depth, draft and entry/exit can be read in pixels.
+Twist is the chord's angle to the image's horizontal, so it has a fixed zero
+(set it against a spar with `--zero-deg`) and tracks changes exactly. This is
+how VSPARS-style and Sailemetry-style tools work.
+
+```bash
+uv run occnet sail image photos/ --colors amber --stripes 3 --luff right \
+    --csv out/sail_image.csv --overlay out/sail_image/
+# score against Sailemetry's output for the same photos:
+uv run occnet sail image photos/ --colors amber --stripes 3 --luff right --first upper \
+    --reference "Sailemetry Output.csv"
+```
+
+`--luff` says which side of the image the mast is on. `--first lower` numbers
+stripes from the foot (lowest in the image), `--first upper` from the head, as
+Sailemetry does. A folder is read in name order. The stripes are the longest
+curves that are shaped like a sail section and run roughly parallel to the
+longest one. With no pose there is no height check, so the detector also drops
+curves whose surroundings are not grey (`--background-max-sat`, default 70):
+this keeps out sky, water and skin of the stripe's colour.
+
+**Tested on Sailemetry's public sample**, from an International Moth training
+session: 346 deck-camera photos (5568 × 4872 px, GoPro) of a black mainsail
+with three amber stripes, 268 of them with Sailemetry's own readings. All three
+stripes were found in 255 photos. The other frames are tacks, with the sail on
+the far side, or the sailor's body over the sail. Sailemetry still reports
+numbers for those frames, some with depths of 36–39%. The table compares the
+252 frames that both tools read. The offset is the median of (occnet −
+Sailemetry); the errors are after removing it. "Tracks" is the correlation of
+both series smoothed over 5 frames, which is what a trimmer would watch.
+
+| stripe | depth: offset / median err / tracks | twist: offset / median err / tracks | draft: offset / median err / tracks |
+|---|---|---|---|
+| top | −0.66 / 0.22 pts / 0.79 | +4.9° / 0.57° / 0.96 | +2.4 / 2.6 pts / 0.18 |
+| middle | −0.29 / 0.09 pts / 0.96 | +4.1° / 0.08° / 0.99 | +0.7 / 1.6 pts / 0.54 |
+| bottom | −0.21 / 0.05 pts / 0.93 | +3.9° / 0.03° / 0.99 | −0.2 / 1.2 pts / 0.87 |
+
+Entry and exit angles agree to within 0.8–3.0° (median), and track at
+0.84–0.97. The two tools also differ in jitter: from one frame to the next,
+each moves by about the same amount (depth about 0.2 points, twist 1.3–2.4°).
+Reading these results:
+
+- **Depth and twist** agree to within a fraction of the frame-to-frame jitter.
+  The twist offset is the two tools' different zeros: Sailemetry zeroes
+  against the spreader.
+- **Draft** is a flat maximum, so it is noisy in both tools. Sailemetry gives
+  it in whole percent, and it seems to measure draft along the image's
+  horizontal rather than along the chord. occnet reports both: `draft_pct` on
+  the chord, from its smooth fit, and `draft_x_pct` for comparison.
+- **The top stripe** is the weakest: the sail number "USA" crosses it and hides
+  its leech end in many frames.
+- These are agreements between two tools, not errors against a measured truth.
+
+Three things on that sail broke the old detector:
+
+- **Colour.** The tape's saturation was 78–145, while "orange" needs 120 or
+  more. There is now a built-in `amber`, and `stripe_colors:` in `sail.yaml`
+  for tape no built-in matches.
+- **A shroud across every stripe** cut each one in two. Pieces are now joined
+  when their ends are close, they point the same way, and they sit no further
+  apart sideways than the tape is wide.
+- **Sun and shade:** the same tape was pale near the luff and dark under the
+  sailor's shadow. The amber range covers both.
+
 ### Measured on synthetic ground truth
 
 `occnet sail demo --rise 0.2 [--bend 0.2]` (stripes not flying level, image
@@ -607,9 +676,10 @@ edge trace inside its box for the curve.
 
 ### Limits
 
-- Validated on synthetic sails only. No real footage of a striped sail has
-  been measured yet. Two real onboard films without stripes have been run, to
-  see what gets through:
+- The 3D methods (`measure`, `stereo`) are validated on synthetic sails only.
+  Real striped-sail photos have been read only through `occnet sail image`
+  (see above), which needs no camera pose. Two real onboard films without
+  stripes have been run, to see what gets through:
   - A brand film: both detectors at first reported curves on faces, jackets
     and ropes as stripes. Detections whose luff end does not point at the
     mast, and sections no sail could have, are now dropped.
@@ -695,6 +765,7 @@ src/occnet/
     model.py        Parametric mainsail and jib with exact ground truth, boat frame
     render.py       Synthetic stripe images for tests and training
     detect.py       Colour and YOLO stripe detectors, naming stripes by height
+    imageplane.py   Sections read straight off the image (no camera pose); Sailemetry comparison
     measure.py      One-camera (level stripes) and two-camera (fitted plane) sections
     section.py      Camber, draft, twist, entry/exit from a section
     mast.py         Mast targets (tape bands, ArUco) and the bend curve
@@ -721,15 +792,17 @@ against synthetic ground truth. No hardware required.
 uv run python scripts/selftest.py
 ```
 
-Current: 94 checks, all passing — focal length recovered to 0.12%, stereo
+Current: 101 checks, all passing — focal length recovered to 0.12%, stereo
 baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
 one camera, twist to under 1.25° from two, and a 20 cm mast bend
 recovered to under 3 cm from the stripes, or under 1 cm from mast targets;
 boom angle and lift to under 0.2°; jib stripes kept apart from the main's
 through the slot, forestay sag to under 2 cm; and, with trimmer present, the
 main-jib interaction from the flow solver; instrument errors recovered from
-simulated logs (wind angle offset within 1°, log factor within 1%); and
-stripes or bands of the right colour but the wrong size dropped.
+simulated logs (wind angle offset within 1°, log factor within 1%);
+stripes or bands of the right colour but the wrong size dropped; and, read
+straight off an image, stripes cut by a shroud joined back to their full
+chord within 0.5%, with depth within 0.3 points and twist within 0.3°.
 
 ## Conventions
 

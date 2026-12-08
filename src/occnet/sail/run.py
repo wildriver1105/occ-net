@@ -265,7 +265,8 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
     img_b = render_sail(shape, cfg.stripes, cam, T_b, style, rng, **kw).image
     truth = {s.name: shape.truth(s.height_m) for s in cfg.stripes}
 
-    detectors = {"color": ColorStripeDetector(sorted({s.color for s in cfg.all_stripes}))}
+    detectors = {"color": ColorStripeDetector(sorted({s.color for s in cfg.all_stripes}),
+                                              background_max_saturation=cfg.stripe_background_max_saturation)}
     if weights:
         detectors["yolo"] = YoloStripeDetector(weights)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -26,7 +27,8 @@ def _detector(cfg, kind, weights):
     from .detect import make_detector
 
     kind = kind or cfg.detector
-    return make_detector(kind, cfg.all_stripes, weights or cfg.yolo_weights), kind
+    return make_detector(kind, cfg.all_stripes, weights or cfg.yolo_weights,
+                         background_max_saturation=cfg.stripe_background_max_saturation), kind
 
 
 def _frames(path: Path, max_frames: Optional[int]):
@@ -541,6 +543,112 @@ def measure(
         _write_csv(csv, rows)
         console.print(f"csv -> {csv}")
     _save_sections(sections, cfg, results, view, boom)
+
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+
+
+def _named_frames(path: Path, max_frames: Optional[int]):
+    """(name, image) from a folder of photos (sorted by name), one image, or a video."""
+    import cv2
+
+    if path.is_dir():
+        files = sorted(p for p in path.iterdir() if p.suffix.lower() in IMAGE_EXT and not p.name.startswith("."))
+        for p in files[:max_frames]:
+            img = cv2.imread(str(p))
+            if img is None:
+                console.print(f"[yellow]skipped unreadable {p.name}[/yellow]")
+                continue
+            yield p.name, img
+    else:
+        for idx, img in _frames(path, max_frames):
+            yield (path.name if path.suffix.lower() not in VIDEO_EXT else f"{path.stem}:{idx}"), img
+
+
+@sail_app.command()
+def image(
+    source: Path = typer.Argument(..., help="A folder of photos, one image, or a video"),
+    config: Optional[Path] = _CFG,
+    colors: Optional[str] = typer.Option(None, "--colors",
+                                         help="Stripe colour name(s), comma-separated (default: the main's stripes)"),
+    stripes: Optional[int] = typer.Option(None, "--stripes", "-k", help="Stripes on the sail (default: the main's)"),
+    luff: str = typer.Option("right", "--luff", help="Which side of the image the mast is on: left | right"),
+    first: str = typer.Option("lower", "--first",
+                              help="Number stripes from the lower (foot) or upper one in the image: lower | upper"),
+    zero_deg: float = typer.Option(0.0, "--zero-deg", help="Twist zero: subtract this from twist, entry and exit"),
+    scale: float = typer.Option(0.25, "--scale", help="Detect on the image scaled by this (big photos)"),
+    background: Optional[float] = typer.Option(
+        None, "--background-max-sat",
+        help="Drop curves whose surroundings are more saturated than this, 0-255 (default: config, else 70)"),
+    csv: Optional[Path] = typer.Option(None, "--csv", help="Per-frame, per-stripe metrics as CSV"),
+    overlay: Optional[Path] = typer.Option(None, "--overlay", help="Folder for annotated images"),
+    reference: Optional[Path] = typer.Option(None, "--reference",
+                                             help="Sailemetry output CSV for the same photos: score against it"),
+    max_frames: Optional[int] = typer.Option(None, "--max-frames", "-n"),
+) -> None:
+    """Sections read straight off the image, for a camera with no measured pose.
+
+    For a camera fixed under the sail and looking up it, lens roughly parallel
+    to the stripes (the VSPARS / Sailemetry set-up). Twist is against the
+    image's horizontal: set ``--zero-deg`` from a spar. See ``imageplane.py``.
+    """
+    import cv2
+
+    from .config import SailConfig
+    from .detect import ColorStripeDetector
+    from .imageplane import compare, draw, load_sailemetry, read_image
+
+    cfg = SailConfig.load(config)
+    names = [c.strip() for c in colors.split(",")] if colors else sorted({s.color for s in cfg.stripes})
+    k = stripes or len(cfg.stripes)
+    bg = background if background is not None else (cfg.stripe_background_max_saturation or 70.0)
+    try:
+        det = ColorStripeDetector(names, background_max_saturation=bg if bg < 255 else None)
+        if luff not in ("left", "right") or first not in ("lower", "upper"):
+            raise ValueError("--luff is left|right and --first is lower|upper")
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    results, rows = {}, []
+    for name, img in _named_frames(source, max_frames):
+        secs = read_image(img, det, k, luff=luff, first=first, zero_deg=zero_deg, scale=scale)
+        results[name] = secs
+        rows += [{"image": name, **s.row()} for s in secs]
+        if overlay:
+            overlay.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(overlay / (Path(name.replace(":", "_")).stem + ".jpg")), draw(img, secs))
+    if not results:
+        raise typer.BadParameter(f"no images in {source}")
+    full = sum(len(v) == k for v in results.values())
+    console.print(f"{len(results)} frames; all {k} stripes found in {full}")
+    t = Table(title=f"median over frames with all {k} stripes")
+    for col in ("stripe", "depth %", "draft %", "draft (x) %", "twist °", "entry °", "exit °"):
+        t.add_column(col, justify="right")
+    for i in range(k):
+        vals = [s[i] for s in results.values() if len(s) == k]
+        if vals:
+            med = lambda a: f"{np.median([getattr(v, a) for v in vals]):.1f}"
+            t.add_row(str(i + 1), med("depth_pct"), med("draft_pct"), med("draft_x_pct"), med("twist_deg"),
+                      med("entry_deg"), med("exit_deg"))
+    console.print(t)
+    if csv:
+        _write_csv(csv, rows)
+        console.print(f"csv -> {csv}")
+    if reference:
+        ref = load_sailemetry(reference)
+        cmp = compare(results, ref, k)
+        if not cmp:
+            console.print("[yellow]no frames in common with the reference[/yellow]")
+            return
+        t = Table(title=f"vs {reference.name}: offset = median(ours - reference); errors after removing it")
+        for col in ("stripe", "metric", "frames", "offset", "median |e|", "p90 |e|", "r (5-frame)", "ref p5..p95"):
+            t.add_column(col, justify="right")
+        for r in cmp:
+            t.add_row(str(r["stripe"]), r["metric"], str(r["frames"]), f"{r['offset']:+.2f}", f"{r['median_abs']:.2f}",
+                      f"{r['p90_abs']:.2f}", f"{r['r_5']:+.2f}", f"{r['ref_p5']:.1f}..{r['ref_p95']:.1f}")
+        console.print(t)
+        missing = sorted(n for n in ref if n not in results)
+        if missing and len(missing) < len(ref):
+            console.print(f"[dim]{len(missing)} reference rows have no photo here[/dim]")
 
 
 @sail_app.command()
