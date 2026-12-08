@@ -48,6 +48,74 @@ class StereoSetup:
 
 
 @dataclass
+class JibConfig:
+    """The headsail: its forestay, stripes and its own camera(s).
+
+    Off (no stripes) unless configured. Stripe ``height_m`` is measured up the
+    jib's luff from the tack, like the main's. The jib gets its own camera:
+    one placed to see the main sees the jib end-on or behind the mast.
+    """
+
+    tack: list[float] = field(default_factory=lambda: [-3.4, 0.0, -0.55])  # forestay at the stem
+    head: list[float] = field(default_factory=lambda: [-0.12, 0.0, 8.6])  # forestay at the mast
+    stripes: list[StripeSpec] = field(default_factory=list)
+    camera: CameraPose = field(default_factory=lambda: CameraPose([-2.5, -1.3, -0.5], [-1.0, 1.5, 3.0],
+                                                                  [-1.0, 0.0, 0.0]))
+    stereo: StereoSetup | None = None  # a second calibrated pair aimed at the jib
+    intrinsics: str | None = None  # the jib camera's calibration, if not the main's
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.stripes)
+
+    @property
+    def line(self) -> MastLine:
+        """The straight forestay; sag is measured relative to it."""
+        return MastLine(base=np.array(self.tack, float), top=np.array(self.head, float))
+
+    @property
+    def luff_m(self) -> float:
+        return float(np.linalg.norm(np.subtract(self.head, self.tack)))
+
+    def to_dict(self) -> dict:
+        d = {"tack": [float(v) for v in self.tack], "head": [float(v) for v in self.head], "stripes": [s.to_dict() for s in self.stripes],
+             "camera": self.camera.to_dict(), "intrinsics": self.intrinsics}
+        if self.stereo is not None:
+            d["stereo"] = _stereo_to_dict(self.stereo)
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "JibConfig":
+        d = d or {}
+        j = cls()
+        return cls(
+            tack=[float(v) for v in d.get("tack", j.tack)],
+            head=[float(v) for v in d.get("head", j.head)],
+            stripes=[StripeSpec.from_dict(s) for s in d.get("stripes") or []],
+            camera=CameraPose.from_dict(d["camera"]) if d.get("camera") else j.camera,
+            stereo=_stereo_from_dict(d["stereo"]) if d.get("stereo") else None,
+            intrinsics=d.get("intrinsics"),
+        )
+
+
+def _stereo_to_dict(st: StereoSetup) -> dict:
+    return {"rig": st.rig, "cameras": list(st.cameras), "reference_pose": st.reference_pose.to_dict()}
+
+
+def _stereo_from_dict(st: dict | None) -> StereoSetup:
+    st = st or {}
+    return StereoSetup(
+        rig=st.get("rig", StereoSetup.rig),
+        cameras=list(st.get("cameras", ["builtin", "iphone"])),
+        reference_pose=CameraPose.from_dict(st["reference_pose"]) if "reference_pose" in st
+        else StereoSetup().reference_pose,
+    )
+
+
+VIEWS = ("main", "jib")
+
+
+@dataclass
 class SailConfig:
     luff_m: float = 10.0
     mast_base: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -70,6 +138,11 @@ class SailConfig:
     mast_markers: MastMarkers = field(default_factory=MastMarkers)
     # A tape band on the boom, for boom angle (sheeting) and lift.
     boom: BoomTarget = field(default_factory=BoomTarget)
+    jib: JibConfig = field(default_factory=JibConfig)
+    # Height of the deck at the mast, boat frame (below the main tack). Only the
+    # flow solver uses it: the sails' mirror image in the deck is the end plate
+    # that keeps the foot loaded.
+    deck_z: float = -0.55
 
     @property
     def mast(self) -> MastLine:
@@ -78,23 +151,57 @@ class SailConfig:
 
     @property
     def heights(self) -> dict[str, float]:
-        return {s.name: s.height_m for s in self.stripes}
+        """Main stripes' heights above the origin (their ``height_m`` is up the luff)."""
+        return {s.name: self.mast.z_at_distance(s.height_m) for s in self.stripes}
 
-    def camera_model(self, width: int, height: int) -> tuple[CameraModel, bool]:
+    def sail_lines(self) -> list[tuple[list[StripeSpec], MastLine]]:
+        """Every configured sail's stripes and luff line, main first, for assignment."""
+        out = [(self.stripes, self.mast)]
+        if self.jib.enabled:
+            out.append((self.jib.stripes, self.jib.line))
+        return out
+
+    def view(self, name: str) -> dict:
+        """What a camera view measures: its sail's stripes, luff line, heights, pose."""
+        if name == "main":
+            return {"index": 0, "stripes": self.stripes, "line": self.mast, "heights": self.heights,
+                    "pose": self.camera, "stereo": self.stereo}
+        if name == "jib":
+            if not self.jib.enabled:
+                raise ValueError("no jib configured: add jib.stripes to sail.yaml")
+            line = self.jib.line
+            return {"index": 1, "stripes": self.jib.stripes, "line": line,
+                    "heights": {s.name: line.z_at_distance(s.height_m) for s in self.jib.stripes},
+                    "pose": self.jib.camera, "stereo": self.jib.stereo}
+        raise ValueError(f"unknown view {name!r}; use one of {VIEWS}")
+
+    @property
+    def all_stripes(self) -> list[StripeSpec]:
+        return self.stripes + (self.jib.stripes if self.jib.enabled else [])
+
+    def camera_model(self, width: int, height: int, view: str = "main") -> tuple[CameraModel, bool]:
         """Intrinsics at this image size, and whether they came from a calibration."""
-        if self.intrinsics and Path(self.intrinsics).exists():
-            cam = CameraModel.load(self.intrinsics)
+        path = (self.jib.intrinsics or self.intrinsics) if view == "jib" else self.intrinsics
+        if path and Path(path).exists():
+            cam = CameraModel.load(path)
             if (cam.width, cam.height) != (width, height):
                 cam = cam.scaled(width, height)
             return cam, True
         return CameraModel.guess("sailcam", width, height, hfov_deg=self.hfov_deg), False
 
-    def stereo_cameras(self, sizes: list[tuple[int, int]]):
+    def stereo_setup(self, view: str = "main") -> StereoSetup:
+        st = self.view(view)["stereo"]
+        if st is None:
+            raise ValueError(f"no stereo pair configured for the {view} (jib.stereo in sail.yaml)")
+        return st
+
+    def stereo_cameras(self, sizes: list[tuple[int, int]], view: str = "main"):
         """(CameraModel, T_boat_cam) for both stereo cameras, from the solved rig."""
-        rig = RigCalibration.load(self.stereo.rig)
-        T_boat_ref = self.stereo.reference_pose.matrix()
+        st = self.stereo_setup(view)
+        rig = RigCalibration.load(st.rig)
+        T_boat_ref = st.reference_pose.matrix()
         out = []
-        for name, (w, h) in zip(self.stereo.cameras, sizes):
+        for name, (w, h) in zip(st.cameras, sizes):
             cam = rig.cameras[name]
             if (cam.width, cam.height) != (w, h):
                 cam = cam.scaled(w, h)
@@ -110,25 +217,20 @@ class SailConfig:
             "camera": self.camera.to_dict(),
             "intrinsics": self.intrinsics,
             "hfov_deg": self.hfov_deg,
-            "stereo": {"rig": self.stereo.rig, "cameras": list(self.stereo.cameras),
-                       "reference_pose": self.stereo.reference_pose.to_dict()},
+            "stereo": _stereo_to_dict(self.stereo),
             "detector": self.detector,
             "yolo_weights": self.yolo_weights,
             "fit_degree": self.fit_degree,
             "fit_mast_bend": self.fit_mast_bend,
             "mast_markers": self.mast_markers.to_dict(),
             "boom": self.boom.to_dict(),
+            "jib": self.jib.to_dict(),
+            "deck_z": self.deck_z,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "SailConfig":
-        st = d.get("stereo") or {}
-        stereo = StereoSetup(
-            rig=st.get("rig", StereoSetup.rig),
-            cameras=list(st.get("cameras", ["builtin", "iphone"])),
-            reference_pose=CameraPose.from_dict(st["reference_pose"]) if "reference_pose" in st
-            else StereoSetup().reference_pose,
-        )
+        stereo = _stereo_from_dict(d.get("stereo"))
         luff = float(d.get("luff_m", 10.0))
         return cls(
             luff_m=luff,
@@ -146,6 +248,8 @@ class SailConfig:
             fit_mast_bend=bool(d.get("fit_mast_bend", True)),
             mast_markers=MastMarkers.from_dict(d.get("mast_markers")),
             boom=BoomTarget.from_dict(d.get("boom")),
+            jib=JibConfig.from_dict(d.get("jib")),
+            deck_z=float(d.get("deck_z", -0.55)),
         )
 
     @classmethod

@@ -243,48 +243,88 @@ def assign_stripes(
     T_boat_cam: np.ndarray,
     mast: MastLine,
     max_height_error_m: float | None = None,
+    max_mast_gap_m: float = 0.5,
 ) -> list[StripeDetection]:
-    """Orient each detection luff-first and match it to a configured stripe.
+    """One sail: orient each detection luff-first and match it to a configured stripe.
 
-    Returns only the detections that were matched, each with ``name`` set.
+    See :func:`assign_sails`, which this calls with a single sail.
+    """
+    return assign_sails(dets, [(stripes, mast)], cam, T_boat_cam, max_height_error_m, max_mast_gap_m)[0]
+
+
+def assign_sails(
+    dets: list[StripeDetection],
+    sails: list[tuple[list[StripeSpec], MastLine]],
+    cam: CameraModel,
+    T_boat_cam: np.ndarray,
+    max_height_error_m: float | None = None,
+    max_mast_gap_m: float = 0.5,
+) -> list[list[StripeDetection]]:
+    """Match detections to the stripes of one or more sails, each with its own luff line.
+
+    A stripe's luff end touches its luff line (the mast for a main, the
+    forestay for a jib), so the pixel ray through that end must pass within
+    ``max_mast_gap_m`` of the line, generous enough for bend, sag and the
+    luff-to-mast offset; where it passes gives the stripe's height. Each
+    detection is tried both ways round against every sail, and one assignment
+    over all stripes of all sails decides, so a main stripe seen through the
+    slot is not taken for a jib stripe. Curves that touch no luff line (crew,
+    ropes, cabin edges) are dropped. Stripe ``height_m`` is the distance up
+    the luff, converted to height with the luff line's rake.
+
+    Returns, per sail, the matched detections, luff end first, with ``name``
+    and ``height_est_m`` set.
     """
     from scipy.optimize import linear_sum_assignment
 
-    from .render import project
+    out: list[list[StripeDetection]] = [[] for _ in sails]
+    cols = [(k, s, line.z_at_distance(s.height_m)) for k, (stripes, line) in enumerate(sails) for s in stripes]
+    if not dets or not cols:
+        return out
+    tol = []
+    for stripes, line in sails:
+        zs = np.sort([line.z_at_distance(s.height_m) for s in stripes])
+        gaps = np.diff(zs)
+        tol.append(max_height_error_m if max_height_error_m is not None
+                   else (max(0.5, 0.45 * float(gaps.min())) if len(gaps) else 2.0))
 
-    if not dets or not stripes:
-        return []
-    zs = np.linspace(mast.base[2], mast.top[2], 200)
-    mast_px, mast_z = project(cam, T_boat_cam, np.stack([mast.point_at(z) for z in zs]))
-    front = mast_z > 0.05
-    mast_px = mast_px[front]
-    u = mast.top - mast.base
-
-    heights = []
-    for det in dets:
-        ends = det.points_px[[0, -1]]
-        if len(mast_px):
-            dist = [np.min(np.linalg.norm(mast_px - e, axis=1)) for e in ends]
-            if dist[1] < dist[0]:
-                det.points_px = det.points_px[::-1].copy()
-        o, d = pixel_rays(cam, T_boat_cam, det.points_px[:1])
-        on_mast, _ = _ray_line_closest(o, d[0], mast.base, u)
-        det.height_est_m = float(on_mast[2])
-        heights.append(det.height_est_m)
-
-    hs = np.array([s.height_m for s in stripes])
-    if max_height_error_m is None:
-        gaps = np.diff(np.sort(hs))
-        max_height_error_m = max(0.5, 0.45 * float(gaps.min())) if len(gaps) else 2.0
-    cost = np.abs(np.array(heights)[:, None] - hs[None, :])
+    BIG = 1e6
+    cost = np.full((len(dets), len(cols)), BIG)
+    pick = {}  # (det, sail) -> (reverse, z)
     for i, det in enumerate(dets):
-        for j, s in enumerate(stripes):
+        o, d = pixel_rays(cam, T_boat_cam, det.points_px[[0, -1]])
+        for k, (_, line) in enumerate(sails):
+            u = line.top - line.base
+            best = None
+            for e, rev in ((0, False), (1, True)):
+                p, gap = _ray_line_closest(o, d[e], line.base, u)
+                ok = gap <= max_mast_gap_m and line.base[2] - 1.0 <= p[2] <= line.top[2] + 1.0
+                if ok and (best is None or gap < best[0]):
+                    best = (gap, rev, float(p[2]))
+            if best is not None:
+                pick[(i, k)] = best
+        for c, (k, s, z) in enumerate(cols):
+            if (i, k) not in pick:
+                continue
+            gap, _, zd = pick[(i, k)]
+            if abs(zd - z) > tol[k]:
+                continue
             if s.color != "any" and det.color is not None and det.color != s.color:
-                cost[i, j] += 1e6
-    rows, cols = linear_sum_assignment(cost)
-    out = []
-    for i, j in zip(rows, cols):
-        if cost[i, j] <= max_height_error_m:
-            dets[i].name = stripes[j].name
-            out.append(dets[i])
-    return sorted(out, key=lambda d: [s.name for s in stripes].index(d.name))
+                continue
+            cost[i, c] = abs(zd - z) + 2.0 * gap
+    rows, cs = linear_sum_assignment(cost)
+    for i, c in zip(rows, cs):
+        if cost[i, c] >= BIG:
+            continue
+        k, s, _ = cols[c]
+        _, rev, zd = pick[(i, k)]
+        det = dets[i]
+        if rev:
+            det.points_px = det.points_px[::-1].copy()
+        det.name, det.height_est_m = s.name, zd
+        det.extra["sail"] = k
+        out[k].append(det)
+    for k, (stripes, _) in enumerate(sails):
+        order = [s.name for s in stripes]
+        out[k].sort(key=lambda dd: order.index(dd.name))
+    return out

@@ -256,8 +256,8 @@ uv run occnet export --kind points --out out/scene_points.ply
 
 ## Sail shape — `occnet sail`
 
-Measures a mainsail's flying shape from its **draft stripes**, the way racing
-programmes do (the VSPARS approach): find each stripe in the image, place it in
+Measures the flying shape of a mainsail and a jib from their **draft stripes**,
+the way racing programmes do (the VSPARS approach): find each stripe in the image, place it in
 3D, and report per stripe the numbers a sailmaker uses.
 
 | Metric | Meaning |
@@ -428,6 +428,91 @@ with it), the band stays in frame across the boom's range, and `gooseneck` and
 `distance_m` are measured with a tape. An error of 1 cm in `distance_m` moves
 the one-camera angle by about 0.15°; two cameras do not depend on it.
 
+### The jib
+
+A jib is measured like the main, with its own luff line, the forestay from
+`jib.tack` to `jib.head`, and its own camera (`jib:` in `configs/sail.yaml`). A
+camera placed for the main sees the jib end-on or behind the mast; the jib
+camera sits low on the windward foredeck, looking up and across at its lee side.
+
+```bash
+uv run occnet sail measure jib.mp4 --view jib --csv out/jib.csv
+uv run occnet sail stereo jibA.mp4 jibB.mp4 --view jib       # needs jib.stereo
+uv run occnet sail demo --jib-sag 0.12                       # synthetic main + jib
+```
+
+Stripes may share colours across the sails. Every detection is matched against
+both luff lines at once (its luff end must lie on one of them, at that line's
+stripe height), so a main stripe seen through the slot is not taken for a jib
+stripe, and the reverse.
+
+The jib has no boom, so its sheeting angle at the foot is extrapolated from the
+stripes' twist. A forestay is never straight, so in stereo each jib stripe's
+luff is always fitted, and its offset from the straight tack-to-head line is
+reported as **forestay sag**, the way mast bend is for the main.
+
+On the synthetic jib, with 12 cm of sag and the main flying behind it, the
+jib's stereo pair recovers camber within 0.4 %-chord, twist within 0.25° and
+sag within 1.4 cm at every stripe. The foot angle comes out at 8.8° against a
+true 10°. One jib camera misses a rising leech, as it does on the main.
+
+### Main and jib together — `occnet sail flow`
+
+Two sails flying together do not add up to two sails alone. The main's
+circulation lifts the flow round the jib's leech, so the jib carries more lift
+before it stalls. The jib bends the air ahead of the main, and the main's entry
+works in that changed flow. A fixed "slot factor" per sail misses how this
+depends on trim. `occnet sail flow` hands the measured shapes to the flow
+solver in [`sail_training/trimmer`](../../sail_training/trimmer)
+(`lib/cfd/sailFlow.js`). That solver models both sails in one 2D flow solve per
+height slice and adds a lifting line over the height; trimmer validates it on
+full-scale measured flying shapes. occnet runs it three times: both sails
+together, then each sail alone. The interaction is the difference between the
+runs.
+
+```bash
+uv run occnet sail measure main.mp4 --sections out/main.json
+uv run occnet sail measure jib.mp4 --view jib --sections out/jib.json
+uv run occnet sail flow out/main.json out/jib.json --awa 30 --aws 7 --heel 15 --boat-speed 5.5
+uv run occnet sail demo --jib-sag 0.12 --flow                # the synthetic pair, end to end
+```
+
+`flow` prints each sail's drive, side force, lift and drag, together and
+alone. For each height slice it gives:
+
+- the angle of attack to the onset flow;
+- the lift coefficient and its change from the sail flying alone;
+- the separated share of the chord;
+- where a slice stalls only in one of the two cases.
+
+The angle of attack is measured against the wind at that height, less the
+lifting-line downwash of both sails. The other sail's local up- or downwash is
+solved inside the slice, so it shows in the lift coefficient. On the synthetic
+pair (AWA 30°, AWS 7 m/s, heel 15°), the jib makes 46% more lift with the main
+behind it. The main makes 5% less lift and about 30% less drive, and together
+the two sails drive 5% more than the sum of each alone. Solving from the
+measured sections rather than the true ones changes the forces by under 6%. That holds for two cameras
+per sail. From one camera, the jib's rising leech is missed (about 2° of
+twist), which cut the jib's drive with the main up by more than a quarter in
+the same scene. Use stereo where the forces matter.
+
+What the solver gets: each sail as horizontal sections from foot to head. The
+stripes give the middle sections; the foot and head are added at the configured
+tack and head, with chord and chord angle extrapolated linearly from the
+stripes and the camber shape of the nearest stripe. The main's foot is set at
+the measured boom angle when there is a boom band. Heights are taken above
+`deck_z`, where the solver mirrors the sails. The wind is apparent wind angle
+and speed, heel and boat speed, taken in the plane normal to the mast as
+trimmer's validation does. `--wind-height` says where the wind was measured;
+for a masthead instrument, use the mast height above the deck. These are the
+same inputs a boat's instruments put out (wind, heel from an IMU, speed
+through the water), so they can later come from the boat's data bus instead of
+the command line.
+
+Needs `node` and a trimmer checkout with its `npm install` done. It is found at
+`--trimmer`, then `$TRIMMER_DIR`, then `../../sail_training/trimmer` from this
+repo. The three runs take a few seconds.
+
 ### Training the YOLO stripe detector
 
 Needs the optional `sail-yolo` extra. **Ultralytics is AGPL-3.0**: it is kept
@@ -467,13 +552,25 @@ edge trace inside its box for the curve.
 
 ### Limits
 
-- Validated on synthetic sails only. No real sail footage has been measured yet.
+- Validated on synthetic sails only. No real footage of a striped sail has
+  been measured yet. On a real onboard film of a sail without stripes, both
+  detectors at first reported curves on faces, jackets and ropes as stripes.
+  Detections whose luff end does not point at the mast, and sections no sail
+  could have, are now dropped: the colour detector then reports nothing, as it
+  should, but the synthetic-only YOLO model still lets a few through. Fine-tune
+  it on real frames, including frames with no stripes in them.
 - Without mast targets, bend is measured only where stripes are, from their
   luff ends. The bend curve is a polynomial in height, so a mast with a kink
   (e.g. at the spreaders) is smoothed.
 - Stripe heights must be measured on the sail; they anchor every section.
-- Mainsail only. A headsail needs its forestay as the luff line instead of the
-  mast.
+- Three stripes per sail leave the foot and head to extrapolation. The flow
+  solver needs them, so its forces depend on that guess, most for the main's
+  foot when there is no boom band. More stripes (or a band on the boom) narrow
+  it.
+- The flow solver is a 2.5D model (2D slices and a lifting line), not a 3D
+  CFD. It treats the measured shape as rigid: occnet passes `cloth: false`,
+  because the shape was measured under load already. Spinnakers and
+  gennakers are not measured.
 
 ---
 
@@ -529,20 +626,22 @@ src/occnet/
   fusion/         Depth lifting, log-odds voxel grid, marching cubes
   viz/            Rerun logging
   sail/           Sail flying shape from draft stripes (`occnet sail`)
-    model.py        Parametric mainsail with exact ground truth, boat frame
+    model.py        Parametric mainsail and jib with exact ground truth, boat frame
     render.py       Synthetic stripe images for tests and training
     detect.py       Colour and YOLO stripe detectors, naming stripes by height
     measure.py      One-camera (level stripes) and two-camera (fitted plane) sections
     section.py      Camber, draft, twist, entry/exit from a section
     mast.py         Mast targets (tape bands, ArUco) and the bend curve
     boom.py         Boom angle and lift from a band on the boom
+    flow.py         Measured sections -> trimmer's flow solver; main-jib interaction
+    trimmer_flow.cjs  Node runner for trimmer's lib/cfd/sailFlow
     dataset.py      YOLO pose dataset writer and training call
 scripts/
   selftest.py     Synthetic end-to-end validation — no cameras needed
 configs/
   rig.yaml            Insta360 GO 3 + iPhone
   rig-builtin.yaml    MacBook built-in + iPhone (fallback)
-  sail.yaml           Sail, draft stripes and camera placement for `occnet sail`
+  sail.yaml           Main and jib, draft stripes and camera placement for `occnet sail`
 ```
 
 ## Self-test
@@ -555,11 +654,13 @@ against synthetic ground truth. No hardware required.
 uv run python scripts/selftest.py
 ```
 
-Current: 72 checks, all passing — focal length recovered to 0.12%, stereo
+Current: 84 checks, all passing — focal length recovered to 0.12%, stereo
 baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
 one camera, twist to under 1.25° from two, and a 20 cm mast bend
 recovered to under 3 cm from the stripes, or under 1 cm from mast targets;
-boom angle and lift to under 0.2°.
+boom angle and lift to under 0.2°; jib stripes kept apart from the main's
+through the slot, forestay sag to under 2 cm; and, with trimmer present, the
+main-jib interaction from the flow solver.
 
 ## Conventions
 

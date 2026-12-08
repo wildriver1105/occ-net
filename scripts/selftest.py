@@ -449,6 +449,19 @@ def test_sail() -> None:
         check("mono: camber within 1 %-chord on level stripes", dc < 1.0, f"max error {dc:.2f}")
         check("mono: twist within 1 deg on level stripes", dt < 1.0, f"max error {dt:.2f} deg")
 
+    # Real footage is full of stripe-coloured curves (jackets, ropes, faces).
+    # One whose luff end does not point at the mast must not become a section.
+    from occnet.sail.detect import StripeDetection
+    from occnet.sail.render import project
+
+    T0 = default_mono_pose(shape)
+    real = [d for d in named if d.name == "s50"]
+    far = shape.surface(0.5, np.linspace(0.3, 1.0, 30)) + np.array([1.5, 3.0, 0.0])  # 3 m off the sail
+    fake = StripeDetection(project(cam, T0, far)[0], color="blue")
+    kept = assign_stripes(real + [fake], stripes, cam, T0, mast)
+    check("detections whose luff end misses the mast are dropped",
+          len(kept) == len(real) and all(d is not fake for d in kept), f"kept {[d.name for d in kept]} of real + 1 fake")
+
     same = [StripeSpec(s.name, s.height_m, "red") for s in stripes]
     named_same, _ = run_mono(shape, same)
     order_ok = [d.name for d in sorted(named_same, key=lambda d: d.height_est_m)] == [s.name for s in same]
@@ -572,6 +585,104 @@ def test_sail() -> None:
               f"{len(cfg.stripes)} stripes, luff {cfg.luff_m} m")
 
 
+def test_jib() -> None:
+    print("\n[9b] jib, and main-jib flow")
+    import tempfile
+
+    from occnet.sail.config import SailConfig
+    from occnet.sail.detect import ColorStripeDetector
+    from occnet.sail.flow import Wind, flow_input, leeward_side, run_flow, sail_record, sail_stations, \
+        sections_record, trimmer_dir
+    from occnet.sail.measure import measure_stereo
+    from occnet.sail.render import default_jib_stereo_poses, render_sail
+    from occnet.sail.run import assign_view, demo_scene, foot_angle_deg
+
+    # Same stripe colours on both sails: the jib's are told from the main's by
+    # which luff line (forestay or mast) each stripe's end lies on.
+    shape, cfg, cam, T_m, (T_a, T_b), jib = demo_scene(0.2, 0.0, None, 0.12)
+    det = ColorStripeDetector(sorted({s.color for s in cfg.all_stripes}))
+    pair = (jib, cfg.jib.stripes)
+    main_names = {s.name for s in cfg.stripes}
+    jib_names = {s.name for s in cfg.jib.stripes}
+
+    seen = assign_view(det.detect(render_sail(shape, cfg.stripes, cam, T_m, jib=pair).image), cfg, cam, T_m)
+    check("main camera with the jib up: main stripes found, none taken from the jib",
+          {d.name for d in seen} == main_names, f"{sorted(d.name for d in seen)}")
+
+    v = cfg.view("jib")
+    Ta, Tb = default_jib_stereo_poses(jib)
+    ia, ib = (render_sail(shape, cfg.stripes, cam, T, jib=pair).image for T in (Ta, Tb))
+    na, nb = assign_view(det.detect(ia), cfg, cam, Ta, "jib"), assign_view(det.detect(ib), cfg, cam, Tb, "jib")
+    check("jib cameras: only jib stripes named, though the main shows through the slot",
+          {d.name for d in na} == jib_names and {d.name for d in nb} == jib_names,
+          f"A {sorted(d.name for d in na)}, B {sorted(d.name for d in nb)}")
+    res = measure_stereo(na, nb, v["heights"], v["line"], cam, Ta, cam, Tb, cfg.fit_degree, fit_luff=True)
+    got = {r.metrics.name: r for r in res}
+    check("jib stereo: every stripe fitted", set(got) == jib_names, f"{sorted(got)}")
+    if set(got) == jib_names:
+        tr = {s.name: jib.truth(s.height_m) for s in cfg.jib.stripes}
+        ec = max(abs(got[n].metrics.camber_pct - tr[n]["camber_pct"]) for n in got)
+        et = max(abs(got[n].metrics.twist_deg - tr[n]["twist_deg"]) for n in got)
+        check("jib stereo: camber within 1 %-chord, twist within 0.5 deg", ec < 1.0 and et < 0.5,
+              f"max error camber {ec:.2f}, twist {et:.2f} deg")
+        sag = []
+        for s in cfg.jib.stripes:
+            r = got[s.name]
+            true = np.hypot(*jib.luff_offset(s.height_m / jib.luff_m))
+            sag.append(abs(np.hypot(r.extra["mast_fwd_m"], r.extra["mast_stbd_m"]) - true))
+        check("forestay sag recovered within 2 cm at every stripe", max(sag) < 0.02,
+              f"max error {100 * max(sag):.1f} cm (sag {100 * jib.forestay_sag_m:.0f} cm)")
+        fa = foot_angle_deg(res, jib.tack[2])
+        ft = jib.section_params(0.0)["twist_deg"]
+        check("jib sheeting angle at the foot within 2 deg (extrapolated)", fa is not None and abs(fa - ft) < 2,
+              f"{fa:.1f} vs true {ft:.1f} deg")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg.save(f"{tmp}/sail.yaml")
+        back = SailConfig.load(f"{tmp}/sail.yaml")
+        check("sail.yaml with a jib round-trips", back.to_dict() == cfg.to_dict() and back.jib.enabled,
+              f"{len(back.jib.stripes)} jib stripes, deck at {back.deck_z} m")
+
+    # Flow solver input from true sections of both sails: foot at the tack,
+    # head at the head, the main's foot at the boom, leeward side from the twist.
+    def true_record(sh, stripes, tack, head):
+        return {"tack": [float(v) for v in tack], "head": [float(v) for v in head],
+                "sections": [{"name": s.name, "points": sh.section_points(s.height_m).tolist()} for s in stripes]}
+    truth = sections_record(cfg, {"main": true_record(shape, cfg.stripes, cfg.mast.base, cfg.mast.top),
+                                  "jib": true_record(jib, cfg.jib.stripes, jib.tack, jib.head)})
+    truth["sails"]["main"]["boom_angle_deg"] = shape.boom_truth()["angle_deg"]
+    side = leeward_side(truth)
+    st = sail_stations(truth["sails"]["main"], side)
+    sj = sail_stations(truth["sails"]["jib"], side)
+    check("flow input: sections from tack to head, boom angle at the main's foot",
+          side == 1 and len(st) == 5 and len(sj) == 5
+          and abs(st[0].z - cfg.mast.base[2]) < 1e-6 and abs(sj[-1].z - jib.head[2]) < 1e-6
+          and abs(np.degrees(st[0].angle) - shape.boom_truth()["angle_deg"]) < 1e-6
+          and all(a.z < b.z for a, b in zip(st, st[1:])),
+          f"main z {[round(s.z, 2) for s in st]}, jib z {[round(s.z, 2) for s in sj]}")
+    inp = flow_input(truth, Wind(30, 7, 15, 5.5))
+    check("flow input: runs together and each sail alone", [r["name"] for r in inp["runs"]] == ["both", "main", "jib"])
+
+    try:
+        trimmer_dir()
+    except FileNotFoundError:
+        print("  skip  flow solver checks (trimmer not found; set TRIMMER_DIR)")
+        return
+    rec = sections_record(cfg, {"main": sail_record(cfg, [], "main"), "jib": sail_record(cfg, res, "jib")})
+    rec["sails"]["main"] = truth["sails"]["main"]
+    w = Wind(30, 7.0, 15, 5.5, 4.0)
+    out_t, out_m = run_flow(truth, w), run_flow(rec, w)
+    runs = {r["name"]: {s["key"]: s["total"] for s in r["sails"]} for r in out_t["runs"]}
+    gain = runs["both"]["genoa"]["lift"] / runs["jib"]["genoa"]["lift"] - 1
+    loss = runs["both"]["main"]["drive"] / runs["main"]["main"]["drive"] - 1
+    check("flow: the main lifts the jib and the jib takes drive from the main", gain > 0.2 and loss < -0.1,
+          f"jib lift {100 * gain:+.0f}%, main drive {100 * loss:+.0f}% flying together")
+    lt = out_t["runs"][0]["total"]["lift"]
+    lm = out_m["runs"][0]["total"]["lift"]
+    check("flow: measured jib sections give the true shapes' lift within 5%", abs(lm / lt - 1) < 0.05,
+          f"{lm:.0f} vs {lt:.0f} N")
+
+
 def test_config() -> None:
     print("\n[10] configuration round-trip")
     import tempfile
@@ -603,6 +714,7 @@ def main() -> int:
     test_multiview()
     test_stereo_setup()
     test_sail()
+    test_jib()
     test_config()
 
     print(f"\n{len(PASSES)} passed, {len(FAILS)} failed")

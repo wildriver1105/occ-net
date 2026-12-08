@@ -28,11 +28,18 @@ def naca_mean_line(t: np.ndarray, m: float, p: float) -> np.ndarray:
 
 @dataclass
 class SailShape:
-    """Mainsail flying shape, defined at the foot, mid-height and head.
+    """Flying shape of a mainsail or a jib, defined at the foot, mid-luff and head.
 
     Camber and draft are chord fractions; twist is degrees of the chord from
     boat +x, positive toward starboard (the leech falling off to leeward on a
     port tack). Values between the three control heights are interpolated.
+
+    The luff runs straight from ``tack`` to ``head`` (up the mast for a main,
+    up the forestay for a jib) and then bows by mast bend or forestay sag.
+    Sections are horizontal, as draft stripes fly; a stripe's ``height_m`` is
+    its distance up the luff from the tack, which is what you measure on the
+    sail, so for a jib on a raked forestay it is not its height above deck.
+    Use :meth:`jib` for a headsail.
     """
 
     luff_m: float = 10.0
@@ -57,6 +64,33 @@ class SailShape:
     # the clew, so it swings out with the foot's twist and lifts with its rise.
     boom_drop_m: float = 0.08
     boom_overhang_m: float = 0.25  # boom beyond the clew
+    kind: str = "main"  # main | jib
+    tack: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    head: tuple[float, float, float] | None = None  # default: straight up, luff_m above the tack
+    # Jib: the forestay sags aft and to leeward under load, most at mid-luff.
+    forestay_sag_m: float = 0.0
+
+    @classmethod
+    def jib(cls, tack=(-3.4, 0.0, -0.55), head=(-0.12, 0.0, 8.6), **kw) -> "SailShape":
+        """A non-overlapping jib for the default 10 m main: tack at the bow, head
+        on the front of the mast at 7/8 height, clew just short of the mast."""
+        tack, head = np.asarray(tack, float), np.asarray(head, float)
+        base = dict(kind="jib", tack=tuple(tack), head=tuple(head), luff_m=float(np.linalg.norm(head - tack)),
+                    foot_chord_m=3.4, head_chord_m=0.1, roach=0.0, camber=(0.085, 0.095, 0.09),
+                    draft=(0.38, 0.40, 0.42), twist_deg=(10.0, 14.0, 21.0))
+        base.update(kw)
+        return cls(**base)
+
+    @property
+    def luff_vec(self) -> np.ndarray:
+        """Tack to head, straight."""
+        head = np.array(self.head, float) if self.head is not None else \
+            np.array(self.tack, float) + [0.0, 0.0, self.luff_m]
+        return head - np.array(self.tack, float)
+
+    def z_at(self, height_m: float) -> float:
+        """Height above the boat-frame origin of a point ``height_m`` up the luff."""
+        return float(self.tack[2] + height_m / self.luff_m * self.luff_vec[2])
 
     @property
     def gooseneck(self) -> np.ndarray:
@@ -82,8 +116,12 @@ class SailShape:
                 "lift_deg": float(np.degrees(np.arcsin(np.clip(d[2], -1, 1))))}
 
     def luff_offset(self, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Luff's horizontal offset from the straight tack-head line: mast bend
+        (forward and sideways) plus forestay sag (aft and to leeward)."""
         shape = 4 * np.asarray(s, float) * (1 - np.asarray(s, float))
-        return -self.mast_bend_m * shape, self.mast_side_m * shape
+        sag = self.forestay_sag_m * shape
+        return (-self.mast_bend_m * shape + 0.4 * sag,
+                self.mast_side_m * shape + 0.92 * sag * self.leeward)
 
     def _interp(self, values: tuple[float, float, float], s: np.ndarray) -> np.ndarray:
         return np.interp(s, [0.0, 0.5, 1.0], values)
@@ -93,8 +131,8 @@ class SailShape:
         base = self.foot_chord_m + (self.head_chord_m - self.foot_chord_m) * s
         return base * (1 + self.roach * 4 * s * (1 - s))
 
-    def section_params(self, z_m: float) -> dict:
-        s = float(np.clip(z_m / self.luff_m, 0, 1))
+    def section_params(self, height_m: float) -> dict:
+        s = float(np.clip(height_m / self.luff_m, 0, 1))
         return {
             "chord_m": float(self.chord(s)),
             "camber": float(self._interp(self.camber, s)),
@@ -116,19 +154,21 @@ class SailShape:
         Y = self.leeward * naca_mean_line(t, m, p) * chord
         x = np.cos(th) * X - np.sin(th) * Y
         y = np.sin(th) * X + np.cos(th) * Y
-        z = s * self.luff_m + self._interp(self.leech_rise_m, s) * t
+        lv = self.luff_vec
+        z = self.tack[2] + s * lv[2] + self._interp(self.leech_rise_m, s) * t
         dx, dy = self.luff_offset(s)
-        return np.stack([x + dx, y + dy, z], axis=-1)
+        return np.stack([x + dx + self.tack[0] + s * lv[0], y + dy + self.tack[1] + s * lv[1], z], axis=-1)
 
-    def section_points(self, z_m: float, n: int = 101) -> np.ndarray:
-        """Ordered luff->leech points of the section at height ``z_m``."""
-        return self.surface(np.full(n, z_m / self.luff_m), np.linspace(0, 1, n))
+    def section_points(self, height_m: float, n: int = 101) -> np.ndarray:
+        """Ordered luff->leech points of the section ``height_m`` up the luff."""
+        return self.surface(np.full(n, height_m / self.luff_m), np.linspace(0, 1, n))
 
-    def truth(self, z_m: float) -> dict:
-        """True metrics for the section at ``z_m``, in the units SectionMetrics uses."""
-        sp = self.section_params(z_m)
+    def truth(self, height_m: float) -> dict:
+        """True metrics for the section ``height_m`` up the luff, as SectionMetrics reports them
+        (its ``height_m`` is the section's mean height above the origin)."""
+        sp = self.section_params(height_m)
         m, p = sp["camber"], sp["draft"]
-        rise = float(self._interp(self.leech_rise_m, z_m / self.luff_m))
+        rise = float(self._interp(self.leech_rise_m, height_m / self.luff_m))
         c = sp["chord_m"]
         k = c / np.hypot(c, rise)  # a rising leech lengthens the chord, so depth/chord shrinks
         return {
@@ -138,7 +178,7 @@ class SailShape:
             "entry_deg": float(np.degrees(np.arctan(2 * m * k / p))),
             "exit_deg": float(np.degrees(np.arctan(2 * m * k / (1 - p)))),
             "twist_deg": sp["twist_deg"],
-            "height_m": z_m + rise / 2,
+            "height_m": self.z_at(height_m) + rise / 2,
             "leech_rise_m": rise,
         }
 
@@ -216,3 +256,8 @@ class MastLine:
     def point_at(self, z: float) -> np.ndarray:
         f = (z - self.base[2]) / (self.top[2] - self.base[2])
         return self.base + f * (self.top - self.base)
+
+    def z_at_distance(self, d: float) -> float:
+        """Height of the point ``d`` metres along the line from its base."""
+        u = self.top - self.base
+        return float(self.base[2] + d / np.linalg.norm(u) * u[2])

@@ -16,6 +16,9 @@ console = Console()
 _CFG = typer.Option(None, "--config", "-c", help="Path to sail.yaml (default configs/sail.yaml)")
 _DET = typer.Option(None, "--detector", "-d", help="color | yolo (default: from the config)")
 _WTS = typer.Option(None, "--weights", "-w", help="YOLO weights (default: from the config)")
+_VIEW = typer.Option("main", "--view", help="Which sail's camera this is: main | jib")
+_SECTIONS = typer.Option(None, "--sections",
+                         help="Save the last frame's sections as JSON, for `occnet sail flow`")
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
 
 
@@ -23,7 +26,7 @@ def _detector(cfg, kind, weights):
     from .detect import make_detector
 
     kind = kind or cfg.detector
-    return make_detector(kind, cfg.stripes, weights or cfg.yolo_weights), kind
+    return make_detector(kind, cfg.all_stripes, weights or cfg.yolo_weights), kind
 
 
 def _frames(path: Path, max_frames: Optional[int]):
@@ -118,6 +121,93 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         w.writerows(rows)
 
 
+def _jib_foot_line(results, cfg, view: str, foot_angle_deg) -> None:
+    if view != "jib":
+        return
+    fa = foot_angle_deg(results, cfg.jib.tack[2])
+    if fa is not None:
+        side = "starboard" if fa >= 0 else "port"
+        console.print(f"jib sheeting angle at the foot ≈ {abs(fa):.1f}° to {side} "
+                      "(extrapolated from the stripes; the jib has no boom to measure)")
+
+
+def _save_sections(path: Optional[Path], cfg, results, view: str, boom) -> None:
+    if path is None:
+        return
+    from .flow import save_sections, sail_record, sections_record
+
+    if not results:
+        console.print("[yellow]no sections in the last frame: nothing saved[/yellow]")
+        return
+    save_sections(path, sections_record(cfg, {view: sail_record(cfg, results, view, boom)}))
+    console.print(f"sections -> {path} (run `occnet sail flow` on it, with the other sail's file)")
+
+
+def _wind_line(out: dict) -> str:
+    w = out["input_wind"]
+    return (f"AWA {w['awa_deg']:.0f}°, AWS {w['aws']:.1f} m/s at {w['reference_height_m']:.1f} m above the deck, "
+            f"heel {w['heel_deg']:.0f}°, boat {w['boat_speed_kt']:.1f} kt; sails to {out['leeward']}")
+
+
+def _flow_report(out: dict) -> None:
+    """Forces of each sail with and without the other, and where its flow changed."""
+    from .flow import SAIL_KEYS, interaction
+
+    runs = {r["name"]: r for r in out["runs"]}
+    ft = Table(title=f"trimmer flow solver — {_wind_line(out)}")
+    for col in ("run", "sail", "area m²", "drive N", "side N", "lift N", "drag N", "lift/drag"):
+        ft.add_column(col, justify="right")
+    for r in out["runs"]:
+        for s in r["sails"]:
+            tot = s["total"]
+            name = next((n for n, k in SAIL_KEYS.items() if k == s["key"]), s["key"])
+            ft.add_row(r["name"], name, f"{s['area']:.1f}", f"{tot['drive']:.0f}", f"{abs(tot['heel']):.0f}",
+                       f"{tot['lift']:.0f}", f"{tot['drag']:.0f}", f"{tot['lift'] / max(tot['drag'], 1e-9):.1f}")
+        if len(r["sails"]) > 1:
+            tot = r["total"]
+            ft.add_row(r["name"], "total", "", f"{tot['drive']:.0f}", f"{abs(tot['heel']):.0f}",
+                       f"{tot['lift']:.0f}", f"{tot['drag']:.0f}", f"{tot['lift'] / max(tot['drag'], 1e-9):.1f}")
+        if not r["settled"]:
+            ft.add_row(r["name"], "[yellow]not settled[/yellow]", "", "", "", "", "", "")
+    ft.caption = "drive: forward, side: heeling force; body axes, the boat upright in the plane normal to the mast"
+    console.print(ft)
+    ia = interaction(out)
+    if not ia:
+        return
+    if "main" in runs and "jib" in runs and "both" in runs:
+        alone = runs["main"]["total"]["drive"] + runs["jib"]["total"]["drive"]
+        both = runs["both"]["total"]["drive"]
+        console.print(f"together the sails drive {both:.0f} N; each alone {alone:.0f} N in sum "
+                      f"({100 * (both / alone - 1):+.0f}% from flying them together)")
+    for name, d in ia.items():
+        st = Table(title=f"{name}: flow at each height, with the other sail (alone)")
+        for col in ("height m", "AoA to onset °", "lift coeff.", "lift change", "separated", "note"):
+            st.add_column(col, justify="right")
+        for row in d["sections"]:
+            sep, sep0 = row["separated"] or 0.0, row["separated_alone"] or 0.0
+            a0, c0 = row["aoa_alone_deg"], row["cl_alone"]
+            dcl = f"{100 * (row['cl'] / c0 - 1):+.0f}%" if c0 and row["active"] else ""
+            note = ""
+            if sep > 0.5 and sep0 <= 0.5:
+                note = "stalls only with the other sail"
+            elif sep0 > 0.5 and sep <= 0.5:
+                note = "stalls only alone"
+            if not row["active"]:
+                note = "carries no load here"
+            st.add_row(f"{row['height_m']:.1f}",
+                       f"{row['aoa_deg']:.1f}" + ("" if a0 is None else f" ({a0:.1f})"),
+                       f"{row['cl']:.2f}" + ("" if c0 is None else f" ({c0:.2f})"), dcl,
+                       f"{100 * sep:.0f}% ({100 * sep0:.0f}%)", note)
+        tg, al = d["together"], d["alone"]
+        if al:
+            st.caption = (f"lift {tg['lift']:.0f} N vs {al['lift']:.0f} N alone "
+                          f"({100 * (tg['lift'] / max(al['lift'], 1e-9) - 1):+.0f}%), drive {tg['drive']:.0f} vs "
+                          f"{al['drive']:.0f} N. AoA is to the slice's onset flow (wind at that height less "
+                          "the lifting-line downwash of both sails); the other sail's local up- or downwash "
+                          "is solved in the slice and shows in the lift coefficient")
+        console.print(st)
+
+
 def _bend_rows(frame: int, bend) -> list[dict]:
     """Mast marker offsets as CSV rows alongside the stripe rows (name = mast_<id>)."""
     if bend is None:
@@ -133,15 +223,22 @@ def demo(
     bend: float = typer.Option(0.0, "--bend", help="Forward mast bend at mid-height, metres"),
     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="Also run a YOLO detector"),
     markers: Optional[str] = typer.Option(None, "--markers", help="Put targets on the mast: band | aruco"),
+    jib_sag: Optional[float] = typer.Option(None, "--jib-sag",
+                                            help="Add a jib with this much forestay sag (m), on its own cameras"),
+    flow: bool = typer.Option(False, "--flow", help="Run the measured (stereo) sails through trimmer's "
+                                                    "flow solver, together and alone (needs node and trimmer)"),
+    trimmer: Optional[Path] = typer.Option(None, "--trimmer", help="trimmer checkout (default $TRIMMER_DIR)"),
 ) -> None:
     """Measure a synthetic sail with known shape, every available way, against the truth.
 
     Needs no camera and no calibration. ``--rise`` makes the stripes fly out of
     level, which is the case the single-camera method cannot see.
     """
+    import numpy as np
+
     from .run import demo_scene, mast_truth, run_demo
 
-    comps, extras = run_demo(out, rise_m=rise, weights=weights, bend_m=bend, markers=markers)
+    comps, extras = run_demo(out, rise_m=rise, weights=weights, bend_m=bend, markers=markers, jib_sag_m=jib_sag)
     bends = extras["mast"]
     t = Table(title=f"synthetic sail, leech rise {rise:.2f} m, mast bend {bend:.2f} m — measured (error)")
     for col in ("method", "stripe", "camber %", "draft %", "twist °"):
@@ -173,9 +270,70 @@ def demo(
         else:
             bt.add_row(name, f"{b.angle_deg:.2f} ({b.angle_deg - tr['angle_deg']:+.2f})",
                        f"{b.lift_deg:.2f} ({b.lift_deg - tr['lift_deg']:+.2f})")
+    if "jib" in extras:
+        jib, feet = extras["jib"], extras["jib_foot"]
+        jt = Table(title=f"jib: forestay sag {100 * jib.forestay_sag_m:.0f} cm, sheeting angle at the foot "
+                         f"(extrapolated from the stripes) — true {feet['truth']:.1f}°")
+        for col in ("method", "foot angle °", "j25 luff off forestay cm", "j50", "j75"):
+            jt.add_column(col, justify="right")
+        for dname, sag in extras["jib_sag"].items():
+            for m in ("mono", "stereo"):
+                fa = feet.get(f"{m}/{dname}")
+                cells = ["" for _ in range(3)]
+                if m == "stereo":
+                    cells = [f"{100 * np.hypot(*sag[n]):.1f}" if n in sag else "" for n in ("j25", "j50", "j75")]
+                jt.add_row(f"{m}/{dname}", "" if fa is None else f"{fa:.1f}", *cells)
+        true_sag = [100 * np.hypot(*jib.luff_offset(f)) for f in (0.25, 0.5, 0.75)]
+        jt.add_row("truth", f"{feet['truth']:.1f}", *(f"{v:.1f}" for v in true_sag))
+        console.print(jt)
     bt.add_row("truth", f"{tr['angle_deg']:.2f}", f"{tr['lift_deg']:.2f}")
     console.print(bt)
-    console.print(f"annotated images -> {out}/")
+    from .flow import Wind, run_flow, save_sections
+
+    for dname, rec in extras["sections"].items():
+        save_sections(out / f"sections_{dname}.json", rec)
+    console.print(f"annotated images, sections_*.json -> {out}/")
+    if flow:
+        rec = extras["sections"]["color"]
+        console.print("flow solver on the stereo/color sections (AWA 30°, AWS 7 m/s, heel 15°, 5.5 kt) ...")
+        _flow_report(run_flow(rec, Wind(30.0, 7.0, 15.0, 5.5), trimmer))
+
+
+@sail_app.command()
+def flow(
+    sections: list[Path] = typer.Argument(..., help="Section files from measure/stereo --sections "
+                                                     "(one per sail, or one with both)"),
+    awa: float = typer.Option(..., "--awa", help="Apparent wind angle, degrees off the bow"),
+    aws: float = typer.Option(..., "--aws", help="Apparent wind speed, m/s"),
+    heel: float = typer.Option(0.0, "--heel", help="Heel, degrees"),
+    boat_speed: float = typer.Option(0.0, "--boat-speed", help="Boat speed through the water, knots"),
+    wind_height: Optional[float] = typer.Option(
+        None, "--wind-height", help="Height of the wind instrument above the deck, m (masthead: the mast "
+                                    "height). Default: the sails' centre of area"),
+    trimmer: Optional[Path] = typer.Option(None, "--trimmer", help="trimmer checkout (default $TRIMMER_DIR, "
+                                                                 "then ../../sail_training/trimmer)"),
+    json_out: Optional[Path] = typer.Option(None, "--json", help="Write the solver output here"),
+) -> None:
+    """Forces and flow on the measured sails, with trimmer's flow solver.
+
+    With a main and a jib, each sail is also solved alone: the difference is
+    what flying them together does (the slot), at each height.
+    """
+    import json
+
+    from .flow import Wind, load_sections, run_flow
+
+    rec = load_sections(sections)
+    try:
+        out = run_flow(rec, Wind(awa, aws, heel, boat_speed, wind_height), trimmer)
+    except (FileNotFoundError, RuntimeError) as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    _flow_report(out)
+    if json_out:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(out, indent=1))
+        console.print(f"solver output -> {json_out}")
 
 
 @sail_app.command()
@@ -238,29 +396,36 @@ def measure(
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Annotated image/video output"),
     csv: Optional[Path] = typer.Option(None, "--csv", help="Per-frame metrics as CSV"),
     max_frames: Optional[int] = typer.Option(None, "--max-frames", "-n"),
+    view: str = _VIEW,
+    sections: Optional[Path] = _SECTIONS,
 ) -> None:
-    """Single camera: stripes assumed level at their luff heights (VSPARS-style)."""
+    """Single camera: stripes assumed level at their luff heights (VSPARS-style).
+
+    ``--view jib`` measures the jib from its own camera (``jib.camera``).
+    """
     import cv2
 
     from .config import SailConfig
     from .measure import draw_results
-    from .run import mono_frame
+    from .run import foot_angle_deg, mono_frame
 
     cfg = SailConfig.load(config)
+    stripes = cfg.view(view)["stripes"]
     det, kind = _detector(cfg, detector, weights)
     writer, rows, cam, results = None, [], None, []
     for idx, img in _frames(source, max_frames):
         if cam is None:
-            cam, calibrated = cfg.camera_model(img.shape[1], img.shape[0])
+            cam, calibrated = cfg.camera_model(img.shape[1], img.shape[0], view)
             if not calibrated:
                 console.print(f"[yellow]no intrinsics file — assuming a {cfg.hfov_deg:.0f}° pinhole; "
                               "metrics will be rough[/yellow]")
-        results, dets, bend, boom = mono_frame(img, cfg, cam, det)
-        rows += [{"frame": idx, **r.metrics.to_dict(), "twist_vs_boom_deg": r.extra.get("twist_vs_boom_deg")}
+        results, dets, bend, boom = mono_frame(img, cfg, cam, det, view)
+        rows += [{"frame": idx, "sail": view, **r.metrics.to_dict(),
+                  "twist_vs_boom_deg": r.extra.get("twist_vs_boom_deg")}
                  for r in results]
         rows += _bend_rows(idx, bend) + _boom_rows(idx, boom)
         if out:
-            vis = draw_results(img, results, dets, f"mono / {kind} / frame {idx}")
+            vis = draw_results(img, results, dets, f"{view} mono / {kind} / frame {idx}")
             if source.suffix.lower() in VIDEO_EXT:
                 if writer is None:
                     out.parent.mkdir(parents=True, exist_ok=True)
@@ -272,14 +437,16 @@ def measure(
                 cv2.imwrite(str(out), vis)
     if writer is not None:
         writer.release()
-    console.print(_table(results, f"{source.name} (last frame) — {len(results)}/{len(cfg.stripes)} stripes"))
-    if cam is not None and cfg.mast_markers.enabled:
+    console.print(_table(results, f"{source.name}, {view} (last frame) — {len(results)}/{len(stripes)} stripes"))
+    _jib_foot_line(results, cfg, view, foot_angle_deg)
+    if view == "main" and cam is not None and cfg.mast_markers.enabled:
         console.print(_bend_table(bend, cfg.luff_m, "mast bend (last frame)"))
-    if cam is not None and (line := _boom_line(boom, cfg.boom.enabled)):
+    if view == "main" and cam is not None and (line := _boom_line(boom, cfg.boom.enabled)):
         console.print(line)
     if csv:
         _write_csv(csv, rows)
         console.print(f"csv -> {csv}")
+    _save_sections(sections, cfg, results, view, boom)
 
 
 @sail_app.command()
@@ -292,25 +459,32 @@ def stereo(
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Annotated image output (last frame)"),
     csv: Optional[Path] = typer.Option(None, "--csv"),
     max_frames: Optional[int] = typer.Option(None, "--max-frames", "-n"),
+    view: str = _VIEW,
+    sections: Optional[Path] = _SECTIONS,
 ) -> None:
-    """Two calibrated cameras: stripe planes are solved, not assumed level."""
+    """Two calibrated cameras: stripe planes are solved, not assumed level.
+
+    ``--view jib`` uses the jib's own pair (``jib.stereo``) and reports forestay sag.
+    """
     import cv2
 
     from .config import SailConfig
     from .measure import draw_results
-    from .run import stereo_frame
+    from .run import foot_angle_deg, stereo_frame
 
     cfg = SailConfig.load(config)
-    if not Path(cfg.stereo.rig).exists():
-        console.print(f"[red]no stereo calibration at {cfg.stereo.rig}[/red] — run `occnet calib stereo` first")
+    stripes = cfg.view(view)["stripes"]
+    rig = cfg.stereo_setup(view).rig
+    if not Path(rig).exists():
+        console.print(f"[red]no stereo calibration at {rig}[/red] — run `occnet calib stereo` first")
         raise typer.Exit(1)
     det, kind = _detector(cfg, detector, weights)
     views, rows, results, last, bend, boom = None, [], [], None, None, None
     for (idx, ia), (_, ib) in zip(_frames(source_a, max_frames), _frames(source_b, max_frames)):
         if views is None:
-            views = cfg.stereo_cameras([(ia.shape[1], ia.shape[0]), (ib.shape[1], ib.shape[0])])
-        results, dets_a, _, bend, boom = stereo_frame(ia, ib, cfg, views, det)
-        rows += [{"frame": idx, **r.metrics.to_dict(), "plane_tilt_deg": r.extra.get("plane_tilt_deg"),
+            views = cfg.stereo_cameras([(ia.shape[1], ia.shape[0]), (ib.shape[1], ib.shape[0])], view)
+        results, dets_a, _, bend, boom = stereo_frame(ia, ib, cfg, views, det, view)
+        rows += [{"frame": idx, "sail": view, **r.metrics.to_dict(), "plane_tilt_deg": r.extra.get("plane_tilt_deg"),
                   "mast_fwd_m": r.extra.get("mast_fwd_m"), "mast_stbd_m": r.extra.get("mast_stbd_m"),
                   "luff_source": r.extra.get("luff_source"), "rms_px": r.extra.get("rms_px"),
                   "twist_vs_boom_deg": r.extra.get("twist_vs_boom_deg")}
@@ -319,21 +493,24 @@ def stereo(
         last = (ia, ib, dets_a)
     if out and last is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(out), draw_results(last[0], results, last[2], f"stereo / {kind}"))
-    console.print(_table(results, f"stereo (last frame) — {len(results)}/{len(cfg.stripes)} stripes"))
-    if cfg.mast_markers.enabled:
+        cv2.imwrite(str(out), draw_results(last[0], results, last[2], f"{view} stereo / {kind}"))
+    console.print(_table(results, f"{view} stereo (last frame) — {len(results)}/{len(stripes)} stripes"))
+    _jib_foot_line(results, cfg, view, foot_angle_deg)
+    if view == "main" and cfg.mast_markers.enabled:
         console.print(_bend_table(bend, cfg.luff_m, "mast bend from markers (last frame)"))
-    if results and (cfg.fit_mast_bend or (bend and bend.curve is not None)):
+    if results and (view == "jib" or cfg.fit_mast_bend or (bend and bend.curve is not None)):
         src = results[0].extra.get("luff_source")
-        tb = Table(title=f"luff at each stripe, offset from the straight mast line ({src})")
+        what = "forestay (sag)" if view == "jib" else "mast line"
+        tb = Table(title=f"luff at each stripe, offset from the straight {what} ({src})")
         for col in ("stripe", "height m", "forward cm", "starboard cm"):
             tb.add_column(col, justify="right")
         for r in sorted(results, key=lambda r: r.metrics.height_m):
             tb.add_row(r.metrics.name, f"{r.metrics.height_m:.2f}", f"{100 * r.extra['mast_fwd_m']:+.1f}",
                        f"{100 * r.extra['mast_stbd_m']:+.1f}")
         console.print(tb)
-    if views is not None and (line := _boom_line(boom, cfg.boom.enabled)):
+    if view == "main" and views is not None and (line := _boom_line(boom, cfg.boom.enabled)):
         console.print(line)
     if csv:
         _write_csv(csv, rows)
         console.print(f"csv -> {csv}")
+    _save_sections(sections, cfg, results, view, boom)

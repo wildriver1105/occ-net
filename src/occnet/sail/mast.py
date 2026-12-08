@@ -216,7 +216,9 @@ def detect_bands(image: np.ndarray, spec: MastMarkers, cam: CameraModel, T_boat_
         pa, pc = (pts - c) @ along, (pts - c) @ across
         centre = c + along * pa.mean() + across * (pc.min() + pc.max()) / 2
         o, d = pixel_rays(cam, T_boat_cam, centre[None])
-        on_axis, _ = _ray_line_closest(o, d[0], axis.base, axis.top - axis.base)
+        on_axis, gap = _ray_line_closest(o, d[0], axis.base, axis.top - axis.base)
+        if gap > 0.25:  # tape on the mast images the mast; a yellow jacket does not
+            continue
         cands.append((centre, float(on_axis[2])))
     if not cands:
         return []

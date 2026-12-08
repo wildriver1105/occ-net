@@ -55,6 +55,8 @@ def measure_mono(dets: list[StripeDetection], heights: dict[str, float], cam: Ca
         if len(pts) < 5:
             continue
         m = section_metrics_3d(pts, name=det.name, degree=degree, assume_horizontal=True)
+        if m.implausible():
+            continue
         # Grazing rays turn small pixel errors into large position errors.
         grazing = float(np.degrees(np.arcsin(np.clip(np.abs(d[:, 2]).min(), 0, 1))))
         out.append(SectionResult(m, pts, det, {"min_ray_elevation_deg": grazing}))
@@ -224,6 +226,8 @@ def measure_stereo(dets_a: list[StripeDetection], dets_b: list[StripeDetection],
         info["luff_source"] = "markers" if mast_curve is not None else ("fitted" if fit_luff else "straight")
         pts = m.points(np.linspace(0, 1, 101))
         metrics = section_metrics_3d(pts, name=da.name, degree=degree, assume_horizontal=False)
+        if metrics.implausible():
+            continue
         off = m.luff - mast.point_at(heights[da.name])
         info.update(plane_tilt_deg=_plane_tilt_deg(pts), chord_elevation_deg=float(np.degrees(m.phi)),
                     mast_fwd_m=float(-off[0]), mast_stbd_m=float(off[1]))

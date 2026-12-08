@@ -10,7 +10,8 @@ import numpy as np
 
 from ..geometry import CameraModel
 from .config import SailConfig
-from .detect import assign_stripes
+from .detect import assign_sails, assign_stripes
+from .flow import sail_record, sections_record
 from .boom import BoomResult, BoomTarget, measure_boom
 from .mast import MastCurve, MastMarkers, MastPoint, detect_markers, locate_markers
 from .measure import SectionResult, measure_mono, measure_stereo
@@ -47,33 +48,77 @@ def add_boom_twist(results: list[SectionResult], boom: BoomResult | None) -> Non
         r.extra["twist_vs_boom_deg"] = r.metrics.twist_deg - boom.angle_deg
 
 
-def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector):
+def assign_view(dets, cfg: SailConfig, cam: CameraModel, T: np.ndarray, view: str = "main"):
+    """Detections that belong to this view's sail.
+
+    Matched against every configured sail at once, so a main stripe seen through
+    the slot from the jib camera (or a jib stripe from the main camera) is
+    claimed by its own sail and not mistaken for one of this view's.
+    """
+    return assign_sails(dets, cfg.sail_lines(), cam, T)[cfg.view(view)["index"]]
+
+
+def foot_angle_deg(results: list[SectionResult], z_foot: float) -> float | None:
+    """Sheeting angle at the foot, extrapolated linearly from the stripes' twist.
+
+    For a jib, which has no boom: roughly the angle of the line from the tack
+    to the clew, i.e. where the lead and sheet put the foot.
+    """
+    if len(results) < 2:
+        return None
+    z = np.array([r.metrics.height_m for r in results])
+    tw = np.array([r.metrics.twist_deg for r in results])
+    a, b = np.polyfit(z, tw, 1)
+    return float(a * z_foot + b)
+
+
+def tag_sail(results: list[SectionResult], view: str) -> list[SectionResult]:
+    for r in results:
+        r.extra["sail"] = view
+    return results
+
+
+def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector, view: str = "main"):
     """One camera: sections, detections, mast bend and boom, when targets are configured.
 
+    ``view`` picks the camera and the sail it measures (``main`` or ``jib``).
     Bend does not change the single-camera sections (each stripe is put in its
     level plane by its own pixels, wherever the luff is), so it is only reported.
     """
-    T = cfg.camera.matrix()
+    v = cfg.view(view)
+    T = v["pose"].matrix()
     dets = detector.detect(image)
-    named = assign_stripes(dets, cfg.stripes, cam, T, cfg.mast)
-    bend = measure_mast([image], [(cam, T)], cfg.mast_markers, cfg.mast)
-    boom = measure_boom([image], [(cam, T)], cfg.boom)
-    res = measure_mono(named, cfg.heights, cam, T, cfg.fit_degree)
-    add_boom_twist(res, boom)
+    named = assign_view(dets, cfg, cam, T, view)
+    res = tag_sail(measure_mono(named, v["heights"], cam, T, cfg.fit_degree), view)
+    bend = boom = None
+    if view == "main":
+        bend = measure_mast([image], [(cam, T)], cfg.mast_markers, cfg.mast)
+        boom = measure_boom([image], [(cam, T)], cfg.boom)
+        add_boom_twist(res, boom)
     return res, dets, bend, boom
 
 
-def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector):
-    """Two cameras. With mast markers found, each luff is pinned to their bend curve."""
+def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector, view: str = "main"):
+    """Two cameras. With mast markers found, each main luff is pinned to their bend curve.
+
+    A jib's luff is always fitted: the forestay sags, and its offset from the
+    straight forestay is reported the way mast bend is for the main.
+    """
+    v = cfg.view(view)
     (cam_a, T_a), (cam_b, T_b) = views
     dets_a, dets_b = detector.detect(img_a), detector.detect(img_b)
-    na = assign_stripes(dets_a, cfg.stripes, cam_a, T_a, cfg.mast)
-    nb = assign_stripes(dets_b, cfg.stripes, cam_b, T_b, cfg.mast)
-    bend = measure_mast([img_a, img_b], views, cfg.mast_markers, cfg.mast)
-    res = measure_stereo(na, nb, cfg.heights, cfg.mast, cam_a, T_a, cam_b, T_b, cfg.fit_degree,
-                         fit_luff=cfg.fit_mast_bend, mast_curve=bend.curve if bend else None)
-    boom = measure_boom([img_a, img_b], views, cfg.boom)
-    add_boom_twist(res, boom)
+    na = assign_view(dets_a, cfg, cam_a, T_a, view)
+    nb = assign_view(dets_b, cfg, cam_b, T_b, view)
+    bend = boom = None
+    if view == "main":
+        bend = measure_mast([img_a, img_b], views, cfg.mast_markers, cfg.mast)
+    res = measure_stereo(na, nb, v["heights"], v["line"], cam_a, T_a, cam_b, T_b, cfg.fit_degree,
+                         fit_luff=cfg.fit_mast_bend or view == "jib",
+                         mast_curve=bend.curve if bend else None)
+    tag_sail(res, view)
+    if view == "main":
+        boom = measure_boom([img_a, img_b], views, cfg.boom)
+        add_boom_twist(res, boom)
     return res, dets_a, dets_b, bend, boom
 
 
@@ -113,14 +158,30 @@ def demo_markers(kind: str | None, luff_m: float = 10.0) -> MastMarkers:
     raise ValueError(f"unknown marker kind {kind!r}")
 
 
-def demo_scene(rise_m: float = 0.0, bend_m: float = 0.0, markers: str | None = None):
-    """The reference synthetic scene: default sail, optional rising leech, mast bend, markers."""
+def default_jib_stripes(jib: SailShape, colors=("red", "blue", "green")) -> list[StripeSpec]:
+    """j25/j50/j75 at a quarter, half and three quarters up the jib's luff."""
+    return [StripeSpec(f"j{int(f * 100)}", f * jib.luff_m, c) for f, c in zip((0.25, 0.5, 0.75), colors)]
+
+
+def demo_scene(rise_m: float = 0.0, bend_m: float = 0.0, markers: str | None = None,
+               jib_sag_m: float | None = None):
+    """The reference synthetic scene: default sail, optional rising leech, mast bend, markers.
+
+    With ``jib_sag_m`` a jib (same colours of stripe as the main) flies in front,
+    with that much forestay sag; the config then carries it as ``cfg.jib``.
+    """
+    from .config import JibConfig
     from .render import default_camera, default_mono_pose, default_stereo_poses
 
     shape = SailShape(leech_rise_m=(rise_m, rise_m, rise_m * 0.8), mast_bend_m=bend_m)
     cfg = SailConfig(mast_markers=demo_markers(markers, shape.luff_m))
+    if jib_sag_m is not None:
+        jib = SailShape.jib(forestay_sag_m=jib_sag_m, leech_rise_m=(0.6 * rise_m, 0.6 * rise_m, 0.5 * rise_m))
+        cfg.jib = JibConfig(tack=list(jib.tack), head=list(jib.head), stripes=default_jib_stripes(jib))
+    else:
+        jib = None
     cam = default_camera()
-    return shape, cfg, cam, default_mono_pose(shape), default_stereo_poses(shape)
+    return shape, cfg, cam, default_mono_pose(shape), default_stereo_poses(shape), jib
 
 
 def mast_truth(shape: SailShape, z: float) -> np.ndarray:
@@ -129,35 +190,42 @@ def mast_truth(shape: SailShape, z: float) -> np.ndarray:
 
 
 def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str | None = None,
-             seed: int = 0, bend_m: float = 0.0, markers: str | None = None):
+             seed: int = 0, bend_m: float = 0.0, markers: str | None = None,
+             jib_sag_m: float | None = None):
     """Render the reference scene, measure it every available way.
 
     Returns the stripe comparisons and a dict of extras: ``mast`` (marker bend
     per method, when ``markers`` is set), ``boom`` (boom angle per method) and
     ``boom_truth``. The demo always puts a band on the boom, 3 m out.
+
+    With ``jib_sag_m`` a jib flies too: the main cameras see it alongside, and
+    the jib's own cameras measure it (methods ``jib mono/...``, ``jib stereo/...``);
+    extras then hold ``jib`` (the shape) and ``jib_foot`` (sheeting angle at
+    the foot, measured and true).
     """
     import cv2
 
     from .detect import ColorStripeDetector, YoloStripeDetector
     from .measure import draw_results
-    from .render import RenderStyle, render_sail
+    from .render import RenderStyle, default_jib_pose, default_jib_stereo_poses, render_sail
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    shape, cfg, cam, T_mono, (T_a, T_b) = demo_scene(rise_m, bend_m, markers)
+    shape, cfg, cam, T_mono, (T_a, T_b), jib = demo_scene(rise_m, bend_m, markers, jib_sag_m)
+    jib_pair = (jib, cfg.jib.stripes) if jib is not None else None
     rng = np.random.default_rng(seed)
     style = RenderStyle(noise_sigma=3.0)
     mm = cfg.mast_markers if cfg.mast_markers.enabled else None
     # ArUco plates are aimed at a point between the cameras, as you would rig them.
     aim = (T_a[:3, 3] + T_b[:3, 3]) / 2
     boom = BoomTarget(distance_m=3.0, gooseneck=[float(v) for v in shape.gooseneck])
-    kw = dict(mast_markers=mm, face_toward=aim, boom_target=boom)
+    kw = dict(mast_markers=mm, face_toward=aim, boom_target=boom, jib=jib_pair)
     img_m = render_sail(shape, cfg.stripes, cam, T_mono, style, rng, **kw).image
     img_a = render_sail(shape, cfg.stripes, cam, T_a, style, rng, **kw).image
     img_b = render_sail(shape, cfg.stripes, cam, T_b, style, rng, **kw).image
     truth = {s.name: shape.truth(s.height_m) for s in cfg.stripes}
 
-    detectors = {"color": ColorStripeDetector([s.color for s in cfg.stripes])}
+    detectors = {"color": ColorStripeDetector(sorted({s.color for s in cfg.all_stripes}))}
     if weights:
         detectors["yolo"] = YoloStripeDetector(weights)
 
@@ -170,14 +238,15 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
              "stereo": measure_boom([img_a, img_b], [(cam, T_a), (cam, T_b)], boom)}
 
     comps: list[Comparison] = []
+    sails: dict[str, dict] = {}  # per detector: stereo sections of each sail, for the flow solver
     for dname, det in detectors.items():
-        named = assign_stripes(det.detect(img_m), cfg.stripes, cam, T_mono, cfg.mast)
+        named = assign_view(det.detect(img_m), cfg, cam, T_mono)
         res_m = measure_mono(named, cfg.heights, cam, T_mono, cfg.fit_degree)
         comps += compare(f"mono/{dname}", res_m, truth)
         cv2.imwrite(str(out / f"mono_{dname}.png"), draw_results(img_m, res_m, None, f"mono / {dname}"))
 
-        na = assign_stripes(det.detect(img_a), cfg.stripes, cam, T_a, cfg.mast)
-        nb = assign_stripes(det.detect(img_b), cfg.stripes, cam, T_b, cfg.mast)
+        na = assign_view(det.detect(img_a), cfg, cam, T_a)
+        nb = assign_view(det.detect(img_b), cfg, cam, T_b)
         res_s = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree)
         comps += compare(f"stereo/{dname}", res_s, truth)
         pair = np.hstack([draw_results(img_a, res_s, None, f"stereo / {dname} (cam A)"), img_b])
@@ -186,7 +255,37 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
             res_k = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree,
                                    mast_curve=curve)
             comps += compare(f"stereo+markers/{dname}", res_k, truth)
-    return comps, {"mast": bends, "boom": booms, "boom_truth": shape.boom_truth()}
+        sails[dname] = {"main": sail_record(cfg, res_s, "main", booms["stereo"])}
+
+    extras = {"mast": bends, "boom": booms, "boom_truth": shape.boom_truth(),
+              "sections": {d: sections_record(cfg, s) for d, s in sails.items()}}
+    if jib is None:
+        return comps, extras
+
+    # The jib, from its own cameras on the foredeck.
+    v = cfg.view("jib")
+    Tj = default_jib_pose(jib)
+    Tja, Tjb = default_jib_stereo_poses(jib)
+    imgs = {k: render_sail(shape, cfg.stripes, cam, T, style, rng, jib=jib_pair).image
+            for k, T in (("m", Tj), ("a", Tja), ("b", Tjb))}
+    jtruth = {s.name: jib.truth(s.height_m) for s in cfg.jib.stripes}
+    feet = {"truth": jib.section_params(0.0)["twist_deg"]}
+    for dname, det in detectors.items():
+        named = assign_view(det.detect(imgs["m"]), cfg, cam, Tj, "jib")
+        res_jm = measure_mono(named, v["heights"], cam, Tj, cfg.fit_degree)
+        comps += compare(f"jib mono/{dname}", res_jm, jtruth)
+        cv2.imwrite(str(out / f"jib_mono_{dname}.png"), draw_results(imgs["m"], res_jm, None, f"jib mono / {dname}"))
+        na = assign_view(det.detect(imgs["a"]), cfg, cam, Tja, "jib")
+        nb = assign_view(det.detect(imgs["b"]), cfg, cam, Tjb, "jib")
+        res_js = measure_stereo(na, nb, v["heights"], v["line"], cam, Tja, cam, Tjb, cfg.fit_degree, fit_luff=True)
+        comps += compare(f"jib stereo/{dname}", res_js, jtruth)
+        feet[f"mono/{dname}"] = foot_angle_deg(res_jm, jib.tack[2])
+        feet[f"stereo/{dname}"] = foot_angle_deg(res_js, jib.tack[2])
+        extras.setdefault("jib_sag", {})[dname] = {
+            r.metrics.name: (r.extra["mast_fwd_m"], r.extra["mast_stbd_m"]) for r in res_js}
+        sails[dname]["jib"] = sail_record(cfg, res_js, "jib")
+    extras.update(jib=jib, jib_foot=feet, sections={d: sections_record(cfg, s) for d, s in sails.items()})
+    return comps, extras
 
 
 def evaluate_dataset(data_dir: str | Path, detector, split: str = "val", limit: int | None = None):

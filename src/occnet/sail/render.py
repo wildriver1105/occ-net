@@ -111,6 +111,7 @@ def render_sail(
     mast_markers=None,
     face_toward=None,
     boom_target=None,
+    jib=None,
 ) -> RenderResult:
     """Render the sail, its stripes, boom and mast, and optional mast targets.
 
@@ -118,68 +119,89 @@ def render_sail(
     are angled toward ``face_toward`` (default: this camera), the way they
     would be mounted for a deck camera. ``boom_target`` is a
     :class:`~occnet.sail.boom.BoomTarget`: a tape band round the boom.
+    ``jib`` is a ``(SailShape, stripes)`` pair rendered in the same scene;
+    its stripes follow the main's in ``RenderResult.stripes``.
     """
     rng = rng or np.random.default_rng(0)
     style = style or RenderStyle()
     w, h = cam.width, cam.height
     img = _sky(w, h, style, rng)
 
-    # Sail surface as shaded quads, painted far to near.
-    ns, nt = grid
-    S, T = np.meshgrid(np.linspace(0, 1, ns + 1), np.linspace(0, 1, nt + 1), indexing="ij")
-    P = shape.surface(S, T)  # (ns+1, nt+1, 3)
-    uv, z = project(cam, T_boat_cam, P.reshape(-1, 3))
-    uv = uv.reshape(ns + 1, nt + 1, 2)
-    z = z.reshape(ns + 1, nt + 1)
+    # Every sail's cloth and stripes go into one far-to-near paint list, so a
+    # jib in front of the main hides it (and its stripes) the way it would.
+    sails = [(shape, stripes)] + ([jib] if jib is not None else [])
     light = np.asarray(style.light_dir, float)
     light /= np.linalg.norm(light) + 1e-9
-    quads = []
-    for i in range(ns):
-        for j in range(nt):
-            zs = z[i:i + 2, j:j + 2]
-            if zs.min() < 0.05:
-                continue
-            a, b, c = P[i, j], P[i, j + 1], P[i + 1, j]
-            nrm = np.cross(b - a, c - a)
-            nrm /= np.linalg.norm(nrm) + 1e-12
-            shade = 0.55 + 0.45 * abs(float(nrm @ light))
-            if style.seams and i % max(1, ns // max(style.seams, 1)) == 0:
-                shade *= 0.93
-            poly = np.array([uv[i, j], uv[i, j + 1], uv[i + 1, j + 1], uv[i + 1, j]])
-            quads.append((float(zs.mean()), poly, shade))
-    quads.sort(key=lambda q: -q[0])
     cloth = np.array(style.cloth, np.float32)
-    for _, poly, shade in quads:
-        if np.all(np.abs(poly) < 4 * max(w, h)):
-            cv2.fillConvexPoly(img, np.round(poly * 16).astype(np.int32), (cloth * shade).tolist(),
-                               lineType=cv2.LINE_AA, shift=4)
+    ns, nt = grid
+    items = []  # (depth, kind, payload)
+    for sh, _ in sails:
+        S, T = np.meshgrid(np.linspace(0, 1, ns + 1), np.linspace(0, 1, nt + 1), indexing="ij")
+        P = sh.surface(S, T)  # (ns+1, nt+1, 3)
+        uv, z = project(cam, T_boat_cam, P.reshape(-1, 3))
+        uv = uv.reshape(ns + 1, nt + 1, 2)
+        z = z.reshape(ns + 1, nt + 1)
+        for i in range(ns):
+            for j in range(nt):
+                zs = z[i:i + 2, j:j + 2]
+                if zs.min() < 0.05:
+                    continue
+                a, b, c = P[i, j], P[i, j + 1], P[i + 1, j]
+                nrm = np.cross(b - a, c - a)
+                nrm /= np.linalg.norm(nrm) + 1e-12
+                shade = 0.55 + 0.45 * abs(float(nrm @ light))
+                if style.seams and i % max(1, ns // max(style.seams, 1)) == 0:
+                    shade *= 0.93
+                poly = np.array([uv[i, j], uv[i, j + 1], uv[i + 1, j + 1], uv[i + 1, j]])
+                items.append((float(zs.mean()), "quad", (poly, (cloth * shade).tolist())))
 
     out = RenderResult(image=img)
-    for spec in stripes:
-        s_frac = spec.height_m / shape.luff_m
-        dense = shape.surface(np.full(300, s_frac), np.linspace(0, 1, 300))
-        duv, dz = project(cam, T_boat_cam, dense)
-        base = np.array(STRIPE_BGR.get(spec.color, STRIPE_BGR["black"]), np.float32)
-        color = np.clip(base + rng.uniform(-80, 80, 3) * style.stripe_jitter, 0, 255).tolist()
-        th_all = []
-        for k in range(len(dense) - 1):
-            if dz[k] < 0.05 or dz[k + 1] < 0.05:
-                continue
-            th = cam.fx * spec.width_m / dz[k]
-            th_all.append(th)
-            p0 = tuple(np.round(duv[k] * 16).astype(int))
-            p1 = tuple(np.round(duv[k + 1] * 16).astype(int))
-            cv2.line(img, p0, p1, color, max(1, int(round(th))), cv2.LINE_AA, shift=4)
+    for sh, sts in sails:
+        for spec in sts:
+            s_frac = spec.height_m / sh.luff_m
+            dense = sh.surface(np.full(300, s_frac), np.linspace(0, 1, 300))
+            duv, dz = project(cam, T_boat_cam, dense)
+            base = np.array(STRIPE_BGR.get(spec.color, STRIPE_BGR["black"]), np.float32)
+            color = np.clip(base + rng.uniform(-80, 80, 3) * style.stripe_jitter, 0, 255).tolist()
+            th_all = []
+            for k in range(len(dense) - 1):
+                if dz[k] < 0.05 or dz[k + 1] < 0.05:
+                    continue
+                th = cam.fx * spec.width_m / dz[k]
+                th_all.append(th)
+                # Painted just after the cloth it lies on.
+                items.append((float(dz[k]) - STRIPE_DEPTH_BIAS_M, "line",
+                              (duv[k], duv[k + 1], color, max(1, int(round(th))))))
 
-        tk = np.linspace(0, 1, n_keypoints)
-        kp3 = shape.surface(np.full(n_keypoints, s_frac), tk)
-        kuv, kz = project(cam, T_boat_cam, kp3)
-        vis = (kz > 0.05) & (kuv[:, 0] >= 0) & (kuv[:, 0] < w) & (kuv[:, 1] >= 0) & (kuv[:, 1] < h)
-        out.stripes.append(RenderedStripe(
-            name=spec.name, keypoints_px=kuv, visible=vis, points_boat=kp3,
-            truth=shape.truth(spec.height_m),
-            thickness_px=float(np.median(th_all)) if th_all else 0.0,
-        ))
+            tk = np.linspace(0, 1, n_keypoints)
+            kp3 = sh.surface(np.full(n_keypoints, s_frac), tk)
+            kuv, kz = project(cam, T_boat_cam, kp3)
+            vis = (kz > 0.05) & (kuv[:, 0] >= 0) & (kuv[:, 0] < w) & (kuv[:, 1] >= 0) & (kuv[:, 1] < h)
+            out.stripes.append(RenderedStripe(
+                name=spec.name, keypoints_px=kuv, visible=vis, points_boat=kp3,
+                truth=sh.truth(spec.height_m),
+                thickness_px=float(np.median(th_all)) if th_all else 0.0,
+            ))
+
+    items.sort(key=lambda it: -it[0])
+    for _, kind, pl in items:
+        if kind == "quad":
+            poly, col = pl
+            if np.all(np.abs(poly) < 4 * max(w, h)):
+                cv2.fillConvexPoly(img, np.round(poly * 16).astype(np.int32), col, lineType=cv2.LINE_AA, shift=4)
+        else:
+            p0, p1, col, th = pl
+            cv2.line(img, tuple(np.round(p0 * 16).astype(int)), tuple(np.round(p1 * 16).astype(int)),
+                     col, th, cv2.LINE_AA, shift=4)
+
+    if jib is not None and style.draw_mast:
+        # The forestay is the jib's luff: a thin wire along it, sag and all.
+        wire = jib[0].surface(np.linspace(-0.02, 1.0, 60), np.zeros(60))
+        luv, lz = project(cam, T_boat_cam, wire)
+        for k in range(len(wire) - 1):
+            if lz[k] > 0.05 and lz[k + 1] > 0.05:
+                cv2.line(img, tuple(np.round(luv[k] * 16).astype(int)), tuple(np.round(luv[k + 1] * 16).astype(int)),
+                         (55, 55, 55), max(1, int(round(cam.fx * 0.012 / lz[k]))), cv2.LINE_AA, shift=4)
 
     if style.draw_mast:
         # The boom, straight from the gooseneck through the clew, then the
@@ -218,6 +240,7 @@ def render_sail(
     return out
 
 
+STRIPE_DEPTH_BIAS_M = 0.2  # draw a stripe after cloth up to this much nearer than it
 MAST_FWD_OF_LUFF_M = 0.06  # mast axis sits this far forward of the luff
 MAST_RADIUS_M = 0.045
 BOOM_RADIUS_M = 0.035
@@ -326,3 +349,32 @@ def default_stereo_poses(shape: SailShape, baseline_m: float = 1.0) -> tuple[np.
     off = np.array([0.0, baseline_m / 2, 0.0])
     return (look_at(centre - off, target, up=(1.0, 0.0, 0.0)),
             look_at(centre + off, target, up=(1.0, 0.0, 0.0)))
+
+
+JIB_EYE = (-2.5, -1.3, -0.5)  # windward foredeck, at the rail
+JIB_TARGET = (-1.0, 1.5, 3.0)
+
+
+def default_jib_pose(jib: SailShape) -> np.ndarray:
+    """A deck camera for the jib: on the windward foredeck, facing up and aft.
+
+    One camera per sail, as on racing boats: a camera aft in the cockpit could
+    frame both sails, but it looks along the stripes and foreshortens them,
+    and from beside the mast the mast itself cuts across the jib's stripes.
+    From here the jib is in clear view and the main shows through the slot.
+    """
+    from .model import look_at
+
+    lw = jib.leeward
+    return look_at(np.array(JIB_EYE) * [1, lw, 1], np.array(JIB_TARGET) * [1, lw, 1], up=(-1.0, 0.0, 0.0))
+
+
+def default_jib_stereo_poses(jib: SailShape, baseline_m: float = 0.8) -> tuple[np.ndarray, np.ndarray]:
+    """Two jib cameras, baseline across the boat, like the main's pair."""
+    from .model import look_at
+
+    lw = jib.leeward
+    eye = np.array(JIB_EYE) * [1, lw, 1]
+    target = np.array(JIB_TARGET) * [1, lw, 1]
+    off = np.array([0.0, baseline_m / 2, 0.0])
+    return (look_at(eye - off, target, up=(-1.0, 0.0, 0.0)), look_at(eye + off, target, up=(-1.0, 0.0, 0.0)))

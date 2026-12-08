@@ -41,6 +41,26 @@ class SectionMetrics:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def implausible(self) -> str | None:
+        """Why this cannot be a sail section, or None if it could be.
+
+        Deliberately loose: the point is to drop detections that are not sail
+        stripes at all (a jacket, a rope, a face), not to judge a trim.
+        """
+        if not np.isfinite([self.chord_m, self.camber_pct, self.draft_pct, self.twist_deg]).all():
+            return "not finite"
+        if self.chord_m < 0.2:
+            return f"chord {self.chord_m:.2f} m"
+        if not 0.5 <= self.camber_pct <= 30:
+            return f"camber {self.camber_pct:.0f}%"
+        if not 10 <= self.draft_pct <= 90:
+            return f"draft {self.draft_pct:.0f}%"
+        if abs(self.twist_deg) > 70:
+            return f"twist {self.twist_deg:.0f} deg"
+        if self.rms_fit_pct > 3:
+            return f"not a smooth curve (rms {self.rms_fit_pct:.1f}% of chord)"
+        return None
+
 
 def _basis(t: np.ndarray, degree: int) -> np.ndarray:
     # y(t) = t (1 - t) * (a0 + a1 t + ...): zero at both chord ends by design.

@@ -1,0 +1,116 @@
+'use strict';
+// Runs trimmer's sail flow solver (lib/cfd/sailFlow) on measured flying shapes.
+//
+//   node --require <trimmer>/node_modules/sucrase/register trimmer_flow.cjs <trimmer> < input.json
+//
+// Input (built by occnet.sail.flow): wind and a list of runs, each a set of
+// sails, each sail a stack of horizontal sections from foot to head, in
+// trimmer's measured-shape frame (x aft, y to leeward, metres; heights above
+// the deck). Output: forces and per-section flow for every run, as JSON.
+//
+// The sail lattice and the wind follow trimmer's own full-scale validation
+// (tests/reference/fujin.cjs), which these shapes have the same form as.
+
+const path = require('node:path');
+
+const trimmer = process.argv[2];
+if (!trimmer) {
+  process.stderr.write('usage: trimmer_flow.cjs <trimmer repo> < input.json\n');
+  process.exit(2);
+}
+const { createSailFlowSimulation } = require(path.join(path.resolve(trimmer), 'lib/cfd/sailFlow'));
+
+const KNOT = 0.514444;
+const RAD = Math.PI / 180;
+// Height of the simulator's mirror plane (deck) above its own origin.
+const DECK = 0.45;
+
+function buildSail({ key, heights, sections }) {
+  const N = sections.length;
+  const M = sections[0].length;
+  const positions = new Float32Array(N * M * 3);
+  const stations = [];
+  const states = [];
+  for (let i = 0; i < N; i += 1) {
+    const points = sections[i];
+    for (let j = 0; j < M; j += 1) {
+      const o = (i * M + j) * 3;
+      // simulator frame: x forward, y up, z to windward
+      positions[o] = -points[j][0];
+      positions[o + 1] = heights[i] + DECK;
+      positions[o + 2] = -points[j][1];
+    }
+    const [lx, ly] = points[0];
+    const [tx, ty] = points[M - 1];
+    const chord = Math.hypot(tx - lx, ty - ly);
+    const below = i > 0 ? heights[i] - heights[i - 1] : 0;
+    const above = i < N - 1 ? heights[i + 1] - heights[i] : 0;
+    const spanWidth = 0.5 * (below + above);
+    stations.push({ h: i / (N - 1), chord, camberDir: [(ty - ly) / chord, 0, -(tx - lx) / chord] });
+    states.push({ fill: 1, luff: 0, collapse: 0, alphaDeg: 0, aeDeg: 0, attachment: 1, area: chord * spanWidth, spanWidth });
+  }
+  return { key, N, M, flat: positions, positions, camberAmt: new Float32Array(N * M), indices: new Uint32Array(0), stations, states };
+}
+
+/** Apparent wind in the plane normal to the mast; true wind scaled to 10 m with the solver's power law. */
+function windInput(w) {
+  const awa = w.awa_deg * RAD;
+  const heel = w.heel_deg * RAD;
+  const ax = -w.aws * Math.cos(awa);
+  const az = -w.aws * Math.sin(awa) * Math.cos(heel);
+  const boat = w.boat_speed_kt * KNOT;
+  const shear = Math.pow((w.reference_height_m + DECK) / 10, 0.12);
+  const TW = [(ax + boat) / shear, 0, az / shear];
+  const AW = [TW[0] - boat, 0, TW[2]];
+  return { AW, TW, AWS: Math.hypot(AW[0], AW[2]), AWA: Math.atan2(-AW[2], -AW[0]) };
+}
+
+const pick = (t) => ({ lift: t.lift, drag: t.drag, drive: t.drive, heel: t.heel });
+
+function solve(run, wind, options) {
+  const input = { wind, sails: run.sails.map(buildSail) };
+  const flow = createSailFlowSimulation(input, { sliceCount: options.slice_count, gridX: options.grid_x, cloth: options.cloth });
+  let steps = 0;
+  while (steps < options.max_steps && (!flow.settled || flow.time < options.min_time)) {
+    flow.step(1);
+    steps += 1;
+  }
+  const snap = flow.snapshot({ includeFlow: false });
+  return {
+    name: run.name,
+    steps,
+    settled: Boolean(flow.settled),
+    total: pick(snap.total),
+    sails: snap.sails.map((s) => ({
+      key: s.key,
+      area: s.area,
+      total: pick(s.forces.total),
+      sections: s.forces.sections.map((c) => ({
+        height_m: c.y - DECK,
+        chord: c.chord,
+        aoa_deg: c.aoaDeg,
+        induced_deg: c.inducedDeg,
+        cl: c.cl,
+        separated: c.separated,
+        active: c.active,
+        flag: c.flag,
+        attached: c.attachedShare,
+        lesp: c.lesp,
+        luff: c.luff,
+        depth: c.shape?.depth,
+        draft: c.shape?.draft,
+      })),
+    })),
+  };
+}
+
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { raw += chunk; });
+process.stdin.on('end', () => {
+  const payload = JSON.parse(raw);
+  const options = { slice_count: 8, grid_x: 72, cloth: false, max_steps: 1500, min_time: 2.5, ...payload.options };
+  const wind = windInput(payload.wind);
+  const runs = payload.runs.map((run) => solve(run, wind, options));
+  process.stdout.write(JSON.stringify({ wind: { AWS: wind.AWS, AWA_deg: wind.AWA / RAD }, runs }));
+});

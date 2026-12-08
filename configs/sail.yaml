@@ -1,4 +1,4 @@
-# occnet sail — mainsail flying-shape measurement from draft stripes.
+# occnet sail — mainsail and jib flying-shape measurement from draft stripes.
 #
 # Boat frame, metres: origin at the tack (mast at boom height), +x aft along
 # the centreline, +y to starboard, +z up the mast. The boom swings in it. Measure the numbers below on the
@@ -81,3 +81,33 @@ boom:
   color: orange               # a colour no stripe or mast band uses
   width_m: 0.05
   gooseneck: [0.0, 0.0, -0.08]  # the boom's pivot, boat frame
+
+# The jib (optional; delete its stripes to turn it off). Its luff is the
+# forestay, from tack to head; stripe heights are measured up that luff. Its
+# stripes may share colours with the main's: every detection is matched
+# against both luff lines at once, so a main stripe seen through the slot is
+# not taken for a jib stripe. A camera placed for the main sees the jib end-on,
+# so the jib has its own: `occnet sail measure|stereo --view jib`.
+jib:
+  tack: [-3.4, 0.0, -0.55]    # forestay at the stem
+  head: [-0.12, 0.0, 8.6]     # forestay at the mast (the jib's head)
+  stripes:
+    - {name: j25, height_m: 2.43, color: red,   width_m: 0.05}
+    - {name: j50, height_m: 4.86, color: blue,  width_m: 0.05}
+    - {name: j75, height_m: 7.29, color: green, width_m: 0.05}
+  # On the windward foredeck, low, looking up and across at the jib's lee side.
+  camera:
+    eye: [-2.5, -1.3, -0.5]
+    target: [-1.0, 1.5, 3.0]
+    up: [-1.0, 0.0, 0.0]
+  intrinsics: null            # the jib camera's calibration; null = the main's
+  # A second calibrated pair for the jib (measures forestay sag), same form as
+  # `stereo:` above, baseline across the boat:
+  # stereo:
+  #   rig: data/calib/rig_jib.json
+  #   cameras: [builtin, iphone]
+  #   reference_pose: {eye: [-2.5, -1.7, -0.5], target: [-1.0, 1.5, 3.0], up: [-1.0, 0.0, 0.0]}
+
+# Height of the deck at the mast, boat frame. Only `occnet sail flow` uses it:
+# the solver mirrors the sails in the deck, which keeps their feet loaded.
+deck_z: -0.55
