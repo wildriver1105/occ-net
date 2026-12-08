@@ -185,7 +185,7 @@ def detect_bands(image: np.ndarray, spec: MastMarkers, cam: CameraModel, T_boat_
     """Find tape bands on the mast and name them by height."""
     from scipy.optimize import linear_sum_assignment
 
-    from .detect import ColorStripeDetector, _ray_line_closest, pixel_rays
+    from .detect import ColorStripeDetector, _ray_line_closest, pixel_rays, ring_extent_m, size_ok
     from .render import project
 
     axis = spec.axis_line(luff)
@@ -219,6 +219,11 @@ def detect_bands(image: np.ndarray, spec: MastMarkers, cam: CameraModel, T_boat_
         on_axis, gap = _ray_line_closest(o, d[0], axis.base, axis.top - axis.base)
         if gap > 0.25:  # tape on the mast images the mast; a yellow jacket does not
             continue
+        depth = float(np.linalg.norm(on_axis - np.asarray(o, float).reshape(3)))
+        along_m = ring_extent_m(spec.width_m, 2 * spec.mast_radius_m, d[0], axis.top - axis.base)
+        if not (size_ok(pa.max() - pa.min(), along_m, depth, cam.fx)
+                and size_ok(pc.max() - pc.min(), 2 * spec.mast_radius_m, depth, cam.fx)):
+            continue  # right colour, right place, wrong size: not a band on this mast
         cands.append((centre, float(on_axis[2])))
     if not cands:
         return []

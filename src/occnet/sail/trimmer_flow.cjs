@@ -52,12 +52,17 @@ function buildSail({ key, heights, sections }) {
   return { key, N, M, flat: positions, positions, camberAmt: new Float32Array(N * M), indices: new Uint32Array(0), stations, states };
 }
 
-/** Apparent wind in the plane normal to the mast; true wind scaled to 10 m with the solver's power law. */
+/**
+ * Apparent wind in the plane normal to the mast; true wind scaled to 10 m with
+ * the solver's power law. A masthead unit already reads in that plane (frame
+ * 'mast'); a wind given horizontally (frame 'horizontal') loses its
+ * athwartships part by cos(heel), as in trimmer's full-scale validation.
+ */
 function windInput(w) {
   const awa = w.awa_deg * RAD;
   const heel = w.heel_deg * RAD;
   const ax = -w.aws * Math.cos(awa);
-  const az = -w.aws * Math.sin(awa) * Math.cos(heel);
+  const az = -w.aws * Math.sin(awa) * (w.frame === 'mast' ? 1 : Math.cos(heel));
   const boat = w.boat_speed_kt * KNOT;
   const shear = Math.pow((w.reference_height_m + DECK) / 10, 0.12);
   const TW = [(ax + boat) / shear, 0, az / shear];
@@ -65,7 +70,9 @@ function windInput(w) {
   return { AW, TW, AWS: Math.hypot(AW[0], AW[2]), AWA: Math.atan2(-AW[2], -AW[0]) };
 }
 
-const pick = (t) => ({ lift: t.lift, drag: t.drag, drive: t.drive, heel: t.heel });
+// CE: centre of effort, simulator frame (y up); its height above the deck is y - DECK.
+const pick = (t) => ({ lift: t.lift, drag: t.drag, drive: t.drive, heel: t.heel,
+  ce_height_m: Array.isArray(t.CE) ? t.CE[1] - DECK : null });
 
 function solve(run, wind, options) {
   const input = { wind, sails: run.sails.map(buildSail) };
@@ -84,7 +91,7 @@ function solve(run, wind, options) {
     sails: snap.sails.map((s) => ({
       key: s.key,
       area: s.area,
-      total: pick(s.forces.total),
+      total: { ...pick(s.forces.total), ce_height_m: Array.isArray(s.forces.CE) ? s.forces.CE[1] - DECK : null },
       sections: s.forces.sections.map((c) => ({
         height_m: c.y - DECK,
         chord: c.chord,

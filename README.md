@@ -513,6 +513,61 @@ Needs `node` and a trimmer checkout with its `npm install` done. It is found at
 `--trimmer`, then `$TRIMMER_DIR`, then `../../sail_training/trimmer` from this
 repo. The three runs take a few seconds.
 
+### Instrument calibration — `occnet sail calibrate`
+
+The flow solver is only as good as the wind, heel and speed it is given, and
+boat instruments are rarely right out of the box. The masthead unit sits a few
+degrees off the centreline. The sails' upwash makes the apparent wind read
+wide upwind. The log wheel under-reads, and the IMU is not mounted level.
+Each of these can be checked against the boat's own data. Each new piece of
+evidence updates a running estimate, the way a metal detector re-balances
+against the ground as it sweeps: drift allowed between updates, evidence
+weighed by its noise, outliers (a wind shift, a wave) rejected beyond 3σ. The
+estimate is saved and picked up again, so every sail narrows it.
+
+| Correction | Evidence | Formula |
+|---|---|---|
+| log wheel factor `k`, current | GPS course and speed against heading and log speed | SOG·(cos COG, sin COG) = k·STW·(cos HDG, sin HDG) + current, recursive least squares (forgetting: the tide turns) |
+| wind angle offset | legs close-hauled on both tacks sail the same true angle | offset = (AWA_stbd + AWA_port) / 2 |
+| wind angle wide (upwash), upwind and downwind apart | true wind direction doesn't change because the boat tacked | e = (TWD_stbd − TWD_port) / 2, then \|TWA\| −= e |
+| heel offset | heel mirrors across tacks in the same wind, or zero at the dock | offset = (heel_stbd + heel_port) / 2 |
+| flow model scale | steady heel: heeling moment = righting moment | k = RM(heel) / (F_side · (z_CE + d_CLR)); the wind is off by √k |
+
+```bash
+uv run occnet sail simlog out/day1.csv --minutes 60           # a log with known errors, to try it
+uv run occnet sail calibrate out/day1.csv                     # -> data/calib/instruments.json
+uv run occnet sail calibrate out/day2.csv --corrected out/day2_corrected.csv   # continues, narrows
+uv run occnet sail flow main.json jib.json --awa 30 --aws 7 --heel 15 --boat-speed 5.5 \
+    --calibration data/calib/instruments.json --learn-heel   # corrected inputs; learns the model scale
+```
+
+The log is a CSV of `t, awa, aws, stw, hdg, sog, cog, heel`: seconds, degrees
+(true headings, AWA + = wind from starboard), knots. These are what a boat's
+data bus (Signal K, NMEA 2000) carries. The flow model scale needs the boat's
+righting moment curve and keel depth (`boat:` in `configs/sail.yaml`). Use
+`--wind-frame mast` when the wind is raw masthead readings, which are already
+in the plane normal to the mast.
+
+On simulated logs with known errors (log reading 8% low, current 0.5 kn,
+masthead unit 3° off, 2.5° of upwind upwash, IMU 1.5° off, wind oscillating
+±6° every 15 minutes, noise on every sensor):
+
+| | after 1 h | after 1 h + 2 h | true |
+|---|---|---|---|
+| log wheel factor | 1.080 | 1.078 | 1.08 |
+| current | 0.50 kn toward 30° | 0.51 kn toward 32° | 0.5 kn toward 30° |
+| wind angle offset | 3.5 ± 0.4° | 3.5 ± 0.3° | 3.0° |
+| upwind upwash | 2.7 ± 0.9° | 2.1 ± 0.7° | 2.5° |
+| heel offset | 1.48 ± 0.22° | 1.48 ± 0.14° | 1.5° |
+| wind angle error, rms | 4.8° → 1.3° | 5.8° → 1.5° | (1° sensor noise) |
+
+The flow model scale, with the wind read 10% low and heel noise of 0.7°,
+comes out at 1.22 (true 1.21) after six steady samples. That means a wind
+correction of ×1.10.
+
+What this does not calibrate is the cameras: their pose on the hull has to be
+measured, and every geometric check depends on it (see the limits below).
+
 ### Training the YOLO stripe detector
 
 Needs the optional `sail-yolo` extra. **Ultralytics is AGPL-3.0**: it is kept
@@ -553,12 +608,23 @@ edge trace inside its box for the curve.
 ### Limits
 
 - Validated on synthetic sails only. No real footage of a striped sail has
-  been measured yet. On a real onboard film of a sail without stripes, both
-  detectors at first reported curves on faces, jackets and ropes as stripes.
-  Detections whose luff end does not point at the mast, and sections no sail
-  could have, are now dropped: the colour detector then reports nothing, as it
-  should, but the synthetic-only YOLO model still lets a few through. Fine-tune
-  it on real frames, including frames with no stripes in them.
+  been measured yet. Two real onboard films without stripes have been run, to
+  see what gets through:
+  - A brand film: both detectors at first reported curves on faces, jackets
+    and ropes as stripes. Detections whose luff end does not point at the
+    mast, and sections no sail could have, are now dropped.
+  - A stern GoPro on a 28 ft sportboat with a red gennaker, 321 frames. The
+    position gates alone let through 102 stripes, 33 mast bands and 264 boom
+    bands, out of about 4,900 raw detections. Size gates now drop most of the
+    rest, because a target's size in metres and its distance give its size in
+    pixels: stripe thickness against tape width, section chord against the
+    sail plan, and band size against the band and spar. That left 21 stripes,
+    33 mast bands and 49 boom bands. Those leaks follow from a camera pose
+    that was not this boat's: the mast line the gates check against fell
+    across a red rope and the video's speed gauge, not on the mast.
+  So measure the camera's position on the boat before trusting anything. The
+  synthetic-only YOLO model lets more through than the colour detector;
+  fine-tune it on real frames, including frames with no stripes in them.
 - Without mast targets, bend is measured only where stripes are, from their
   luff ends. The bend curve is a polynomial in height, so a mast with a kink
   (e.g. at the spreaders) is smoothed.
@@ -634,6 +700,7 @@ src/occnet/
     mast.py         Mast targets (tape bands, ArUco) and the bend curve
     boom.py         Boom angle and lift from a band on the boom
     flow.py         Measured sections -> trimmer's flow solver; main-jib interaction
+    calibrate.py    Instrument calibration from the boat's own data, kept improving
     trimmer_flow.cjs  Node runner for trimmer's lib/cfd/sailFlow
     dataset.py      YOLO pose dataset writer and training call
 scripts/
@@ -654,13 +721,15 @@ against synthetic ground truth. No hardware required.
 uv run python scripts/selftest.py
 ```
 
-Current: 84 checks, all passing — focal length recovered to 0.12%, stereo
+Current: 94 checks, all passing — focal length recovered to 0.12%, stereo
 baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
 one camera, twist to under 1.25° from two, and a 20 cm mast bend
 recovered to under 3 cm from the stripes, or under 1 cm from mast targets;
 boom angle and lift to under 0.2°; jib stripes kept apart from the main's
 through the slot, forestay sag to under 2 cm; and, with trimmer present, the
-main-jib interaction from the flow solver.
+main-jib interaction from the flow solver; instrument errors recovered from
+simulated logs (wind angle offset within 1°, log factor within 1%); and
+stripes or bands of the right colour but the wrong size dropped.
 
 ## Conventions
 

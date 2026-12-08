@@ -171,11 +171,14 @@ class Wind:
     # Where the wind speed was measured. A masthead instrument: the masthead's
     # height above the deck. None: the sails' centre of area (a deck-level guess).
     reference_height_m: float | None = None
+    # "horizontal": AWA/AWS in the horizontal plane (corrected instrument output);
+    # "mast": as a masthead unit reads them, in the plane normal to the mast.
+    frame: str = "horizontal"
 
     def to_dict(self, default_height: float) -> dict:
         h = self.reference_height_m if self.reference_height_m is not None else default_height
         return {"awa_deg": self.awa_deg, "aws": self.aws, "heel_deg": self.heel_deg,
-                "boat_speed_kt": self.boat_speed_kt, "reference_height_m": h}
+                "boat_speed_kt": self.boat_speed_kt, "reference_height_m": h, "frame": self.frame}
 
 
 # ----------------------------------------------------------------- solver

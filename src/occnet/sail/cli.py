@@ -313,6 +313,15 @@ def flow(
     trimmer: Optional[Path] = typer.Option(None, "--trimmer", help="trimmer checkout (default $TRIMMER_DIR, "
                                                                  "then ../../sail_training/trimmer)"),
     json_out: Optional[Path] = typer.Option(None, "--json", help="Write the solver output here"),
+    wind_frame: str = typer.Option("horizontal", "--wind-frame",
+                                   help="horizontal | mast (raw masthead readings, in the plane normal to the mast)"),
+    calibration: Optional[Path] = typer.Option(None, "--calibration",
+                                               help="Instrument calibration from `occnet sail calibrate`: "
+                                                    "corrects AWA, AWS, heel and boat speed first"),
+    learn_heel: bool = typer.Option(False, "--learn-heel",
+                                    help="--heel is the steady heel the boat sails at: compare the model's heeling "
+                                         "moment with the righting moment there, and (with --calibration) learn it"),
+    config: Optional[Path] = _CFG,
 ) -> None:
     """Forces and flow on the measured sails, with trimmer's flow solver.
 
@@ -320,20 +329,105 @@ def flow(
     what flying them together does (the slot), at each height.
     """
     import json
+    import math
 
+    from .calibrate import Calibration
+    from .config import SailConfig
     from .flow import Wind, load_sections, run_flow
 
+    KN = 0.514444
+    cal = Calibration.load(calibration) if calibration else None
+    if cal is not None:
+        c = cal.correct({"awa": awa, "aws": aws / KN, "stw": boat_speed, "heel": heel})
+        console.print(f"calibrated: AWA {awa:.1f} -> {c['awa']:.1f}°, AWS {aws:.2f} -> {c['aws'] * KN:.2f} m/s, "
+                      f"heel {heel:.1f} -> {c['heel']:.1f}°, boat {boat_speed:.2f} -> {c['stw']:.2f} kt")
+        awa, aws, heel, boat_speed = c["awa"], c["aws"] * KN, c["heel"], c["stw"]
     rec = load_sections(sections)
     try:
-        out = run_flow(rec, Wind(awa, aws, heel, boat_speed, wind_height), trimmer)
+        out = run_flow(rec, Wind(awa, aws, heel, boat_speed, wind_height, wind_frame), trimmer)
     except (FileNotFoundError, RuntimeError) as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
     _flow_report(out)
+    if learn_heel:
+        boat = SailConfig.load(config).boat
+        both = out["runs"][0]["total"]
+        side, ce = abs(both["heel"]), both.get("ce_height_m") or out["input_wind"]["reference_height_m"]
+        model_m = side * (ce + boat.clr_depth_m)
+        rm = boat.righting_moment(abs(heel))
+        k = rm / model_m if model_m > 0 else float("nan")
+        console.print(f"heel balance: model heeling moment {model_m:.0f} N·m (side force {side:.0f} N, CE "
+                      f"{ce:.2f} m above deck + {boat.clr_depth_m:.2f} m to the keel's centre), righting moment at "
+                      f"{abs(heel):.1f}° {rm:.0f} N·m -> scale {k:.2f} (wind effectively x{math.sqrt(k):.2f})")
+        if cal is not None and calibration is not None:
+            cal.learn_aero(heel, side, ce, boat)
+            cal.save(calibration)
+            console.print(f"aero scale now {cal.k_aero:.2f} ± {cal.k_aero * cal.aero_scale.std:.2f} "
+                          f"from {cal.aero_scale.n} samples -> {calibration}")
     if json_out:
         json_out.parent.mkdir(parents=True, exist_ok=True)
         json_out.write_text(json.dumps(out, indent=1))
         console.print(f"solver output -> {json_out}")
+
+
+@sail_app.command()
+def calibrate(
+    log: Path = typer.Argument(..., help="Instrument log CSV: t, awa, aws, stw, hdg, sog, cog, heel "
+                                         "(seconds, degrees true, knots; blanks allowed)"),
+    calibration: Path = typer.Option(Path("data/calib/instruments.json"), "--calibration",
+                                     help="Calibration to continue from and save to"),
+    corrected: Optional[Path] = typer.Option(None, "--corrected", help="Write the log with corrections applied"),
+    at_rest: bool = typer.Option(False, "--at-rest", help="The log is at the dock in no wind: zero the heel"),
+) -> None:
+    """Learn instrument corrections from a sailing log, adding to what is already known.
+
+    Log wheel factor and current from GPS; wind angle offset and upwash, and
+    heel offset, from legs on opposite tacks. Run it after every sail: each
+    log narrows the estimates (the ± column).
+    """
+    from .calibrate import Calibration, calibrate_log, read_log, write_log
+
+    samples = read_log(log)
+    cal = Calibration.load(calibration)
+    before = cal.summary()
+    if at_rest:
+        cal.learn_heel_at_rest([s["heel"] for s in samples if s.get("heel") is not None])
+        evidence = []
+    else:
+        cal, evidence = calibrate_log(samples, cal)
+    cal.save(calibration)
+    t = Table(title=f"{log.name}: {len(samples)} samples, {len(evidence)} tack pairs -> {calibration}")
+    for col in ("correction", "value", "±", "evidence", "before"):
+        t.add_column(col, justify="right")
+    labels = {"awa_offset_deg": "wind angle offset °", "twa_error_upwind_deg": "wind angle wide upwind °",
+              "twa_error_downwind_deg": "wind angle wide downwind °", "heel_offset_deg": "heel offset °",
+              "stw_factor": "log wheel factor", "aero_scale": "flow model scale"}
+    for k, label in labels.items():
+        v, sd, n = cal.summary()[k]
+        b = before[k]
+        t.add_row(label, f"{v:.3f}", "" if n == 0 else f"{sd:.3f}", str(n), "" if b[2] == 0 else f"{b[0]:.3f}")
+    cs, cd = cal.summary()["current_kn_toward_deg"]
+    t.caption = (f"current {cs:.2f} kn toward {cd:.0f}° (latest). Corrected: AWA -= offset; |TWA| -= wide; "
+                 "heel -= offset; STW *= factor")
+    console.print(t)
+    if corrected:
+        write_log(corrected, [cal.correct(s) for s in samples],
+                  ("t", "awa", "aws", "stw", "hdg", "sog", "cog", "heel", "twa", "tws", "twd"))
+        console.print(f"corrected log -> {corrected}")
+
+
+@sail_app.command()
+def simlog(
+    out: Path = typer.Argument(..., help="CSV to write"),
+    minutes: float = typer.Option(120, "--minutes"),
+    seed: int = typer.Option(0, "--seed"),
+) -> None:
+    """A simulated instrument log with known errors, to try `calibrate` on."""
+    from .calibrate import InstrumentErrors, simulate_log, write_log
+
+    err = InstrumentErrors()
+    write_log(out, simulate_log(minutes, err, seed))
+    console.print(f"{out}: {minutes:.0f} min at 1 Hz with {err}")
 
 
 @sail_app.command()

@@ -5,12 +5,16 @@
 # boat with a tape; every metric downstream is only as good as they are.
 
 luff_m: 10.0                 # tack to head along the mast
+foot_m: 4.0                  # tack to clew; with head_m, the chord each stripe can have
+head_m: 0.5                  # width of the head (headboard)
 mast_base: [0.0, 0.0, 0.0]
 mast_top: null               # null = straight up, luff_m long; set it for a raked mast
 
 # Draft stripes, measured up the luff from the tack. The colour picks the
 # colour detector's HSV range (red, orange, yellow, green, blue, black);
-# same-coloured stripes are fine, they are told apart by height.
+# same-coloured stripes are fine, they are told apart by height. width_m must
+# be the real tape width: a "stripe" over 3x too thick or thin in the image for
+# its distance is taken for something else of that colour and dropped.
 stripes:
   - {name: s25, height_m: 2.5, color: red,   width_m: 0.05}
   - {name: s50, height_m: 5.0, color: blue,  width_m: 0.05}
@@ -81,6 +85,7 @@ boom:
   color: orange               # a colour no stripe or mast band uses
   width_m: 0.05
   gooseneck: [0.0, 0.0, -0.08]  # the boom's pivot, boat frame
+  diameter_m: 0.1             # the boom's depth at the band (sizes the band in the image)
 
 # The jib (optional; delete its stripes to turn it off). Its luff is the
 # forestay, from tack to head; stripe heights are measured up that luff. Its
@@ -95,6 +100,8 @@ jib:
     - {name: j25, height_m: 2.43, color: red,   width_m: 0.05}
     - {name: j50, height_m: 4.86, color: blue,  width_m: 0.05}
     - {name: j75, height_m: 7.29, color: green, width_m: 0.05}
+  foot_m: 3.4                 # tack to clew
+  head_m: 0.1
   # On the windward foredeck, low, looking up and across at the jib's lee side.
   camera:
     eye: [-2.5, -1.3, -0.5]
@@ -111,3 +118,11 @@ jib:
 # Height of the deck at the mast, boat frame. Only `occnet sail flow` uses it:
 # the solver mirrors the sails in the deck, which keeps their feet loaded.
 deck_z: -0.55
+
+# Stability, for checking the flow model against the heel the boat really
+# takes (`occnet sail flow --learn-heel`): righting moment at each heel, from
+# the designer's stability data or an inclining test, crew on the rail as they
+# sail; and the depth from the deck to the centre of lateral resistance.
+boat:
+  righting_moment_nm: [[0, 0], [10, 9000], [20, 17000], [30, 23000]]   # [heel deg, N·m]
+  clr_depth_m: 0.8

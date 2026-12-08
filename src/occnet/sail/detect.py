@@ -50,6 +50,35 @@ class StripeDetection:
     extra: dict = field(default_factory=dict)
 
 
+# A target's size in metres and its distance predict its size in pixels. Real
+# footage is full of things in the right colour at the right place (a jacket
+# behind the mast, a spinnaker panel behind a stripe) but almost never at the
+# right size. The tolerance covers blur, lens distortion and partial masks.
+SIZE_TOLERANCE = 3.0
+MIN_EXPECTED_PX = 2.0
+
+
+def size_ok(extent_px: float, size_m: float, depth_m: float, f_px: float,
+            tolerance: float = SIZE_TOLERANCE) -> bool:
+    """True if a blob ``extent_px`` across can be a ``size_m`` object ``depth_m`` away."""
+    if depth_m <= 0:
+        return False
+    expected = max(size_m * f_px / depth_m, MIN_EXPECTED_PX)
+    ratio = max(extent_px, MIN_EXPECTED_PX) / expected
+    return 1 / tolerance <= ratio <= tolerance
+
+
+def ring_extent_m(width_m: float, diameter_m: float, ray: np.ndarray, axis: np.ndarray) -> float:
+    """Apparent length, along the spar, of a band ``width_m`` wide round a spar ``diameter_m`` thick.
+
+    Seen square on, a band is its width; seen along the spar (a camera at the
+    foot of the mast looking up), the ring's far edge shows above its near
+    edge and the band looks as long as the spar is thick.
+    """
+    c = abs(float(np.dot(ray, axis) / (np.linalg.norm(ray) * np.linalg.norm(axis) + 1e-12)))
+    return width_m * np.sqrt(max(0.0, 1 - c * c)) + diameter_m * c
+
+
 def resample_polyline(pts: np.ndarray, n: int) -> np.ndarray:
     """``n`` points evenly spaced by arc length along a polyline."""
     pts = np.asarray(pts, float)

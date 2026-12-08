@@ -72,6 +72,46 @@ def foot_angle_deg(results: list[SectionResult], z_foot: float) -> float | None:
     return float(a * z_foot + b)
 
 
+CHORD_RANGE = (0.5, 1.6)  # measured chord / chord the sail plan gives at that height
+
+
+def expected_chord(v: dict, height_m: float) -> float:
+    """Chord the sail plan gives ``height_m`` up the luff: straight from foot to head."""
+    f = min(max(height_m / v["luff_m"], 0.0), 1.0)
+    return v["foot_m"] + (v["head_m"] - v["foot_m"]) * f
+
+
+def sized_sections(results: list[SectionResult], v: dict, cam: CameraModel, T: np.ndarray) -> list[SectionResult]:
+    """Drop sections that are the wrong size for the stripe they were named.
+
+    Two checks, both from sizes known in metres: the chord against the sail
+    plan at that height, and the stripe's thickness in the image against its
+    tape width at the distance the section was placed (colour detections,
+    which measure thickness). A jacket, a sail number or a spinnaker panel in
+    a stripe's colour fails one or both.
+    """
+    from .detect import size_ok
+
+    spec = {s.name: s for s in v["stripes"]}
+    eye = T[:3, 3]
+    out = []
+    for r in results:
+        s = spec.get(r.metrics.name)
+        if s is None:
+            continue
+        ratio = r.metrics.chord_m / expected_chord(v, s.height_m)
+        if not CHORD_RANGE[0] <= ratio <= CHORD_RANGE[1]:
+            continue
+        w = r.detection.extra.get("width_px")
+        if w is not None:
+            depth = float(np.median(np.linalg.norm(r.points_boat - eye, axis=1)))
+            if not size_ok(w, s.width_m, depth, cam.fx):
+                continue
+        r.extra["chord_vs_plan"] = ratio
+        out.append(r)
+    return out
+
+
 def tag_sail(results: list[SectionResult], view: str) -> list[SectionResult]:
     for r in results:
         r.extra["sail"] = view
@@ -89,7 +129,7 @@ def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector, v
     T = v["pose"].matrix()
     dets = detector.detect(image)
     named = assign_view(dets, cfg, cam, T, view)
-    res = tag_sail(measure_mono(named, v["heights"], cam, T, cfg.fit_degree), view)
+    res = tag_sail(sized_sections(measure_mono(named, v["heights"], cam, T, cfg.fit_degree), v, cam, T), view)
     bend = boom = None
     if view == "main":
         bend = measure_mast([image], [(cam, T)], cfg.mast_markers, cfg.mast)
@@ -115,7 +155,7 @@ def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector, view: str = "ma
     res = measure_stereo(na, nb, v["heights"], v["line"], cam_a, T_a, cam_b, T_b, cfg.fit_degree,
                          fit_luff=cfg.fit_mast_bend or view == "jib",
                          mast_curve=bend.curve if bend else None)
-    tag_sail(res, view)
+    res = tag_sail(sized_sections(res, v, cam_a, T_a), view)
     if view == "main":
         boom = measure_boom([img_a, img_b], views, cfg.boom)
         add_boom_twist(res, boom)
@@ -241,13 +281,15 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
     sails: dict[str, dict] = {}  # per detector: stereo sections of each sail, for the flow solver
     for dname, det in detectors.items():
         named = assign_view(det.detect(img_m), cfg, cam, T_mono)
-        res_m = measure_mono(named, cfg.heights, cam, T_mono, cfg.fit_degree)
+        vm = cfg.view("main")
+        res_m = sized_sections(measure_mono(named, cfg.heights, cam, T_mono, cfg.fit_degree), vm, cam, T_mono)
         comps += compare(f"mono/{dname}", res_m, truth)
         cv2.imwrite(str(out / f"mono_{dname}.png"), draw_results(img_m, res_m, None, f"mono / {dname}"))
 
         na = assign_view(det.detect(img_a), cfg, cam, T_a)
         nb = assign_view(det.detect(img_b), cfg, cam, T_b)
-        res_s = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree)
+        res_s = sized_sections(measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree),
+                               vm, cam, T_a)
         comps += compare(f"stereo/{dname}", res_s, truth)
         pair = np.hstack([draw_results(img_a, res_s, None, f"stereo / {dname} (cam A)"), img_b])
         cv2.imwrite(str(out / f"stereo_{dname}.png"), pair)
@@ -272,12 +314,13 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
     feet = {"truth": jib.section_params(0.0)["twist_deg"]}
     for dname, det in detectors.items():
         named = assign_view(det.detect(imgs["m"]), cfg, cam, Tj, "jib")
-        res_jm = measure_mono(named, v["heights"], cam, Tj, cfg.fit_degree)
+        res_jm = sized_sections(measure_mono(named, v["heights"], cam, Tj, cfg.fit_degree), v, cam, Tj)
         comps += compare(f"jib mono/{dname}", res_jm, jtruth)
         cv2.imwrite(str(out / f"jib_mono_{dname}.png"), draw_results(imgs["m"], res_jm, None, f"jib mono / {dname}"))
         na = assign_view(det.detect(imgs["a"]), cfg, cam, Tja, "jib")
         nb = assign_view(det.detect(imgs["b"]), cfg, cam, Tjb, "jib")
-        res_js = measure_stereo(na, nb, v["heights"], v["line"], cam, Tja, cam, Tjb, cfg.fit_degree, fit_luff=True)
+        res_js = sized_sections(measure_stereo(na, nb, v["heights"], v["line"], cam, Tja, cam, Tjb, cfg.fit_degree,
+                                              fit_luff=True), v, cam, Tja)
         comps += compare(f"jib stereo/{dname}", res_js, jtruth)
         feet[f"mono/{dname}"] = foot_angle_deg(res_jm, jib.tack[2])
         feet[f"stereo/{dname}"] = foot_angle_deg(res_js, jib.tack[2])

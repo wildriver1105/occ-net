@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .calibrate import BoatParams
 from ..geometry import CameraModel, RigCalibration
 from .boom import BoomTarget
 from .mast import MastMarkers
@@ -63,6 +64,8 @@ class JibConfig:
                                                                   [-1.0, 0.0, 0.0]))
     stereo: StereoSetup | None = None  # a second calibrated pair aimed at the jib
     intrinsics: str | None = None  # the jib camera's calibration, if not the main's
+    foot_m: float = 3.4  # tack to clew: with head_m, the chord a section of this jib can have
+    head_m: float = 0.1
 
     @property
     def enabled(self) -> bool:
@@ -79,7 +82,8 @@ class JibConfig:
 
     def to_dict(self) -> dict:
         d = {"tack": [float(v) for v in self.tack], "head": [float(v) for v in self.head], "stripes": [s.to_dict() for s in self.stripes],
-             "camera": self.camera.to_dict(), "intrinsics": self.intrinsics}
+             "camera": self.camera.to_dict(), "intrinsics": self.intrinsics,
+             "foot_m": self.foot_m, "head_m": self.head_m}
         if self.stereo is not None:
             d["stereo"] = _stereo_to_dict(self.stereo)
         return d
@@ -95,7 +99,15 @@ class JibConfig:
             camera=CameraPose.from_dict(d["camera"]) if d.get("camera") else j.camera,
             stereo=_stereo_from_dict(d["stereo"]) if d.get("stereo") else None,
             intrinsics=d.get("intrinsics"),
+            foot_m=float(d.get("foot_m", j.foot_m)),
+            head_m=float(d.get("head_m", j.head_m)),
         )
+
+
+def _boat_from_dict(d: dict | None) -> BoatParams:
+    d, b = d or {}, BoatParams()
+    return BoatParams(rm_table=[(float(h), float(m)) for h, m in d.get("righting_moment_nm", b.rm_table)],
+                      clr_depth_m=float(d.get("clr_depth_m", b.clr_depth_m)))
 
 
 def _stereo_to_dict(st: StereoSetup) -> dict:
@@ -118,6 +130,11 @@ VIEWS = ("main", "jib")
 @dataclass
 class SailConfig:
     luff_m: float = 10.0
+    # Sail plan: foot length and head width. A section's chord is expected near
+    # the straight line between them (roach adds a little at mid-height); a
+    # "section" far shorter or longer is something else in the stripe's colour.
+    foot_m: float = 4.0
+    head_m: float = 0.5
     mast_base: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     mast_top: list[float] | None = None  # defaults to straight up, luff_m long
     stripes: list[StripeSpec] = field(default_factory=lambda: default_stripes(10.0))
@@ -143,6 +160,9 @@ class SailConfig:
     # flow solver uses it: the sails' mirror image in the deck is the end plate
     # that keeps the foot loaded.
     deck_z: float = -0.55
+    # Stability, for checking the flow model against the heel the boat really
+    # takes (`occnet sail flow --learn-heel`).
+    boat: BoatParams = field(default_factory=BoatParams)
 
     @property
     def mast(self) -> MastLine:
@@ -165,14 +185,16 @@ class SailConfig:
         """What a camera view measures: its sail's stripes, luff line, heights, pose."""
         if name == "main":
             return {"index": 0, "stripes": self.stripes, "line": self.mast, "heights": self.heights,
-                    "pose": self.camera, "stereo": self.stereo}
+                    "pose": self.camera, "stereo": self.stereo, "luff_m": self.luff_m,
+                    "foot_m": self.foot_m, "head_m": self.head_m}
         if name == "jib":
             if not self.jib.enabled:
                 raise ValueError("no jib configured: add jib.stripes to sail.yaml")
             line = self.jib.line
             return {"index": 1, "stripes": self.jib.stripes, "line": line,
                     "heights": {s.name: line.z_at_distance(s.height_m) for s in self.jib.stripes},
-                    "pose": self.jib.camera, "stereo": self.jib.stereo}
+                    "pose": self.jib.camera, "stereo": self.jib.stereo, "luff_m": self.jib.luff_m,
+                    "foot_m": self.jib.foot_m, "head_m": self.jib.head_m}
         raise ValueError(f"unknown view {name!r}; use one of {VIEWS}")
 
     @property
@@ -211,6 +233,8 @@ class SailConfig:
     def to_dict(self) -> dict:
         return {
             "luff_m": self.luff_m,
+            "foot_m": self.foot_m,
+            "head_m": self.head_m,
             "mast_base": list(self.mast_base),
             "mast_top": self.mast_top,
             "stripes": [s.to_dict() for s in self.stripes],
@@ -226,6 +250,8 @@ class SailConfig:
             "boom": self.boom.to_dict(),
             "jib": self.jib.to_dict(),
             "deck_z": self.deck_z,
+            "boat": {"righting_moment_nm": [list(map(float, r)) for r in self.boat.rm_table],
+                     "clr_depth_m": self.boat.clr_depth_m},
         }
 
     @classmethod
@@ -234,6 +260,8 @@ class SailConfig:
         luff = float(d.get("luff_m", 10.0))
         return cls(
             luff_m=luff,
+            foot_m=float(d.get("foot_m", 4.0)),
+            head_m=float(d.get("head_m", 0.5)),
             mast_base=[float(v) for v in d.get("mast_base", [0, 0, 0])],
             mast_top=[float(v) for v in d["mast_top"]] if d.get("mast_top") else None,
             stripes=[StripeSpec.from_dict(s) for s in d["stripes"]] if d.get("stripes")
@@ -250,6 +278,7 @@ class SailConfig:
             boom=BoomTarget.from_dict(d.get("boom")),
             jib=JibConfig.from_dict(d.get("jib")),
             deck_z=float(d.get("deck_z", -0.55)),
+            boat=_boat_from_dict(d.get("boat")),
         )
 
     @classmethod

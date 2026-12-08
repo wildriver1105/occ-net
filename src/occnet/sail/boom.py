@@ -30,6 +30,7 @@ class BoomTarget:
     color: str = "orange"  # a colour no stripe or mast band uses
     width_m: float = 0.05
     gooseneck: list[float] = field(default_factory=lambda: [0.0, 0.0, -0.08])
+    diameter_m: float = 0.1  # the boom's depth at the band (with the band, the blob's expected size)
 
     @property
     def enabled(self) -> bool:
@@ -37,14 +38,15 @@ class BoomTarget:
 
     def to_dict(self) -> dict:
         return {"distance_m": self.distance_m, "color": self.color, "width_m": self.width_m,
-                "gooseneck": list(self.gooseneck)}
+                "gooseneck": list(self.gooseneck), "diameter_m": self.diameter_m}
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "BoomTarget":
         d = d or {}
         return cls(distance_m=float(d.get("distance_m", 0.0)), color=d.get("color", "orange"),
                    width_m=float(d.get("width_m", 0.05)),
-                   gooseneck=[float(v) for v in d.get("gooseneck", [0.0, 0.0, -0.08])])
+                   gooseneck=[float(v) for v in d.get("gooseneck", [0.0, 0.0, -0.08])],
+                   diameter_m=float(d.get("diameter_m", 0.1)))
 
 
 @dataclass
@@ -61,8 +63,8 @@ class BoomResult:
                 "boom_distance_m": self.distance_m, "boom_views": self.n_views}
 
 
-def _candidates(image: np.ndarray, target: BoomTarget) -> list[tuple[np.ndarray, float]]:
-    """Centres of blobs in the band colour: the middle of each blob's extent.
+def _candidates(image: np.ndarray, target: BoomTarget) -> list[tuple[np.ndarray, float, tuple]]:
+    """Centres of blobs in the band colour (the middle of each blob's extent), area, sides.
 
     The middle of a band's silhouette across a round spar images the spar's
     axis, whichever side it is seen from; a plain centroid would be biased
@@ -78,8 +80,8 @@ def _candidates(image: np.ndarray, target: BoomTarget) -> list[tuple[np.ndarray,
         if area < 6:
             continue
         ys, xs = np.nonzero(labels == k)
-        (cx, cy), _, _ = cv2.minAreaRect(np.stack([xs, ys], 1).astype(np.float32))
-        out.append((np.array([cx, cy], float), area))
+        (cx, cy), (w, h), _ = cv2.minAreaRect(np.stack([xs, ys], 1).astype(np.float32))
+        out.append((np.array([cx, cy], float), area, (min(w, h) + 1, max(w, h) + 1)))
     return out
 
 
@@ -105,6 +107,17 @@ def _two_rays(oa, da, ob, db):
     return oa + s * da, ob + t * db, s, t
 
 
+def _sized(o: np.ndarray, p: np.ndarray, sides: tuple, target: BoomTarget, f_px: float) -> bool:
+    """A band round the boom: the boom's depth across, and along it the band's width,
+    lengthened toward the boom's depth when seen along the boom."""
+    from .detect import ring_extent_m, size_ok
+
+    depth = float(np.linalg.norm(p - o))
+    along = ring_extent_m(target.width_m, target.diameter_m, p - o, p - np.asarray(target.gooseneck, float))
+    small, big = sorted((along, target.diameter_m))
+    return size_ok(sides[0], small, depth, f_px) and size_ok(sides[1], big, depth, f_px)
+
+
 def _result(point: np.ndarray, g: np.ndarray, n_views: int, gap: float = 0.0) -> BoomResult:
     v = point - g
     return BoomResult(float(np.degrees(np.arctan2(v[1], v[0]))),
@@ -126,20 +139,22 @@ def measure_boom(images: list[np.ndarray], views: list[tuple[CameraModel, np.nda
     rays = []
     for img, (cam, T) in zip(images, views):
         cands = []
-        for c, area in _candidates(img, target):
+        for c, area, sides in _candidates(img, target):
             o, d = pixel_rays(cam, T, c[None])
-            cands.append((np.asarray(o, float).reshape(3), d[0] / np.linalg.norm(d[0]), area))
+            cands.append((np.asarray(o, float).reshape(3), d[0] / np.linalg.norm(d[0]), area, sides, cam.fx))
         rays.append(cands)
 
     if len(rays) >= 2 and rays[0] and rays[1]:
         best = None
-        for oa, da, aa in rays[0]:
-            for ob, db, ab in rays[1]:
+        for oa, da, aa, sa, fa in rays[0]:
+            for ob, db, ab, sb, fb in rays[1]:
                 hit = _two_rays(oa, da, ob, db)
                 if hit is None or hit[2] <= 0.05 or hit[3] <= 0.05:
                     continue
                 pa, pb = hit[0], hit[1]
                 p = (pa + pb) / 2
+                if not (_sized(oa, p, sa, target, fa) and _sized(ob, p, sb, target, fb)):
+                    continue
                 r = _result(p, g, 2, float(np.linalg.norm(pa - pb)))
                 if abs(r.lift_deg) > MAX_LIFT_DEG or abs(r.distance_m - target.distance_m) > 0.5:
                     continue
@@ -152,10 +167,10 @@ def measure_boom(images: list[np.ndarray], views: list[tuple[CameraModel, np.nda
     # One view: the band lies on a sphere of radius distance_m round the gooseneck.
     best = None
     for cands in rays:
-        for o, d, area in cands:
+        for o, d, area, sides, f in cands:
             for p in _ray_sphere(o, d, g, target.distance_m):
                 r = _result(p, g, 1)
-                if abs(r.lift_deg) > MAX_LIFT_DEG:
+                if abs(r.lift_deg) > MAX_LIFT_DEG or not _sized(o, p, sides, target, f):
                     continue
                 score = abs(r.lift_deg) - 1e-3 * area
                 if best is None or score < best[0]:

@@ -683,6 +683,79 @@ def test_jib() -> None:
           f"{lm:.0f} vs {lt:.0f} N")
 
 
+def test_calibration() -> None:
+    print("\n[9c] instrument calibration, and size gates for real footage")
+    import dataclasses
+    import math
+    import tempfile
+
+    from occnet.sail.calibrate import (BoatParams, Calibration, InstrumentErrors, Tracker, calibrate_log,
+                                       simulate_log, wrap180)
+
+    tr = Tracker()
+    for z in (2.0, 2.2, 1.9, 2.1):
+        tr.update(z, r=0.04)
+    check("a calibration estimate rejects an outlier", not tr.update(9.0, r=0.04) and abs(tr.x - 2.05) < 0.1,
+          f"{tr.x:.2f} after a 9.0 among ~2.0 ({tr.rejected} rejected)")
+
+    err = InstrumentErrors()
+    day1, day2 = simulate_log(60, err, seed=0), simulate_log(120, err, seed=1)
+    cal, _ = calibrate_log(day1)
+    sd1 = (cal.awa_offset.std, cal.heel_offset.std)
+    cal, ev = calibrate_log(day2, cal)
+    s = cal.summary()
+    cs, cd = s["current_kn_toward_deg"]
+    check("log wheel factor within 1% and current within 0.1 kn / 10 deg, from GPS",
+          abs(s["stw_factor"][0] / err.stw_factor - 1) < 0.01 and abs(cs - err.current_kn) < 0.1
+          and abs(wrap180(cd - err.current_toward)) < 10,
+          f"factor {s['stw_factor'][0]:.3f} (true {err.stw_factor}), current {cs:.2f} kn toward {cd:.0f} deg")
+    check("wind angle offset within 1 deg and upwind upwash within 1.5 deg, from tack pairs",
+          abs(s["awa_offset_deg"][0] - err.awa_offset) < 1 and abs(s["twa_error_upwind_deg"][0] - err.twa_error_upwind) < 1.5,
+          f"offset {s['awa_offset_deg'][0]:.2f} (true {err.awa_offset}), upwash {s['twa_error_upwind_deg'][0]:.2f} "
+          f"(true {err.twa_error_upwind}) deg")
+    check("heel offset within 0.5 deg, from tack pairs", abs(s["heel_offset_deg"][0] - err.heel_offset) < 0.5,
+          f"{s['heel_offset_deg'][0]:.2f} (true {err.heel_offset}) deg")
+    check("a second session narrows the estimates", cal.awa_offset.std < sd1[0] and cal.heel_offset.std < sd1[1],
+          f"wind angle ± {sd1[0]:.2f} -> {cal.awa_offset.std:.2f}, heel ± {sd1[1]:.2f} -> {cal.heel_offset.std:.2f} deg")
+    raw = np.array([wrap180(x["awa"] - x["true_awa"]) for x in day2])
+    cor = np.array([wrap180(cal.correct(x)["awa"] - x["true_awa"]) for x in day2])
+    rms = lambda a: float(np.sqrt(np.mean(a ** 2)))  # noqa: E731
+    check("corrected wind angle within 2 deg rms (sensor noise 1 deg)", rms(cor) < 2.0,
+          f"rms {rms(raw):.2f} -> {rms(cor):.2f} deg")
+    with tempfile.TemporaryDirectory() as tmp:
+        cal.save(f"{tmp}/cal.json")
+        back = Calibration.load(f"{tmp}/cal.json")
+        check("calibration saves and resumes", back.to_dict() == cal.to_dict())
+
+    boat = BoatParams()
+    k_true, ce, cal_a = 1.21, 4.0, Calibration()
+    rng = np.random.default_rng(0)
+    h, m = zip(*boat.rm_table)
+    for side in (1500.0, 1800.0, 2100.0, 1700.0):
+        heel = float(np.interp(k_true * side * (ce + boat.clr_depth_m), m, h)) + rng.normal(0, 0.5)
+        cal_a.learn_aero(heel, side, ce, boat)
+    check("flow model scale from the heel balance within 5%", abs(cal_a.k_aero / k_true - 1) < 0.05,
+          f"{cal_a.k_aero:.3f} (true {k_true}: wind read {100 * (1 - 1 / math.sqrt(k_true)):.0f}% low)")
+
+    # Size gates: the right colour at the right place, but ten times too thick.
+    from occnet.sail.detect import ColorStripeDetector
+    from occnet.sail.mast import MastMarkers, MarkerSpec, detect_markers
+    from occnet.sail.render import render_sail
+    from occnet.sail.run import demo_scene, mono_frame
+
+    shape, cfg, cam, T, _, _ = demo_scene(0.0, 0.0, None)
+    fat = [dataclasses.replace(st, width_m=0.5) for st in cfg.stripes]
+    img = render_sail(shape, fat, cam, T).image
+    cfg.camera = type(cfg.camera)(list(T[:3, 3]), list(T[:3, 3] + T[:3, 2]), list(-T[:3, 1]))
+    res, dets, _, _ = mono_frame(img, cfg, cam, ColorStripeDetector(sorted({st.color for st in cfg.stripes})))
+    check("stripe-coloured bands 50 cm thick are not taken for 5 cm stripes", len(dets) > 0 and not res,
+          f"{len(dets)} detections, {len(res)} sections")
+    bands = MastMarkers("band", [MarkerSpec(i, h) for i, h in enumerate((1.25, 3.75, 6.25, 8.75))], color="yellow")
+    wide = dataclasses.replace(bands, width_m=0.6)
+    found = detect_markers(render_sail(shape, cfg.stripes, cam, T, mast_markers=wide).image, bands, cam, T, cfg.mast)
+    check("mast-band-coloured blobs 60 cm long are not taken for 5 cm bands", not found, f"{len(found)} found")
+
+
 def test_config() -> None:
     print("\n[10] configuration round-trip")
     import tempfile
@@ -715,6 +788,7 @@ def main() -> int:
     test_stereo_setup()
     test_sail()
     test_jib()
+    test_calibration()
     test_config()
 
     print(f"\n{len(PASSES)} passed, {len(FAILS)} failed")
