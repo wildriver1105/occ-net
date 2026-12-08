@@ -44,13 +44,36 @@ def _frames(path: Path, max_frames: Optional[int]):
 
 def _table(results, title: str, truth: Optional[dict] = None) -> Table:
     t = Table(title=title)
-    for col in ("stripe", "height m", "chord m", "camber %", "draft %", "twist °", "entry °", "exit °"):
+    vs_boom = any("twist_vs_boom_deg" in r.extra for r in results)
+    cols = ["stripe", "height m", "chord m", "camber %", "draft %", "twist °", "entry °", "exit °"]
+    for col in cols + ["vs boom °"] * vs_boom:
         t.add_column(col, justify="right")
     for r in sorted(results, key=lambda r: r.metrics.height_m):
         m = r.metrics
-        t.add_row(m.name, f"{m.height_m:.2f}", f"{m.chord_m:.2f}", f"{m.camber_pct:.1f}",
-                  f"{m.draft_pct:.1f}", f"{m.twist_deg:.1f}", f"{m.entry_deg:.1f}", f"{m.exit_deg:.1f}")
+        row = [m.name, f"{m.height_m:.2f}", f"{m.chord_m:.2f}", f"{m.camber_pct:.1f}",
+               f"{m.draft_pct:.1f}", f"{m.twist_deg:.1f}", f"{m.entry_deg:.1f}", f"{m.exit_deg:.1f}"]
+        if vs_boom:
+            v = r.extra.get("twist_vs_boom_deg")
+            row.append("" if v is None else f"{v:+.1f}")
+        t.add_row(*row)
+    t.caption = "twist: chord angle off the centreline, + = leech to starboard" + (
+        "; vs boom: the same, measured from the boom" if vs_boom else "")
     return t
+
+
+def _boom_line(boom, cfg_enabled: bool) -> Optional[str]:
+    if not cfg_enabled:
+        return None
+    if boom is None:
+        return "[yellow]boom band not found[/yellow]"
+    side = "starboard" if boom.angle_deg >= 0 else "port"
+    how = "two cameras" if boom.n_views == 2 else "one camera, on the boom-length sphere"
+    return (f"boom {abs(boom.angle_deg):.1f}° to {side}, lift {boom.lift_deg:+.1f}° "
+            f"({how}; band {boom.distance_m:.2f} m from the gooseneck)")
+
+
+def _boom_rows(frame: int, boom) -> list[dict]:
+    return [] if boom is None else [{"frame": frame, "name": "boom", **boom.to_dict()}]
 
 
 def _bend_table(bend, z_top: float, title: str, truth=None) -> Optional[Table]:
@@ -118,7 +141,8 @@ def demo(
     """
     from .run import demo_scene, mast_truth, run_demo
 
-    comps, bends = run_demo(out, rise_m=rise, weights=weights, bend_m=bend, markers=markers)
+    comps, extras = run_demo(out, rise_m=rise, weights=weights, bend_m=bend, markers=markers)
+    bends = extras["mast"]
     t = Table(title=f"synthetic sail, leech rise {rise:.2f} m, mast bend {bend:.2f} m — measured (error)")
     for col in ("method", "stripe", "camber %", "draft %", "twist °"):
         t.add_column(col, justify="right")
@@ -139,6 +163,18 @@ def demo(
         for name, b in bends.items():
             console.print(_bend_table(b, shape.luff_m, f"{markers} markers, {name}",
                                       truth=lambda z: mast_truth(shape, z)))
+    bt = Table(title="boom, band 3 m from the gooseneck — measured (error)")
+    for col in ("method", "angle °", "lift °"):
+        bt.add_column(col, justify="right")
+    tr = extras["boom_truth"]
+    for name, b in extras["boom"].items():
+        if b is None:
+            bt.add_row(name, "not found", "")
+        else:
+            bt.add_row(name, f"{b.angle_deg:.2f} ({b.angle_deg - tr['angle_deg']:+.2f})",
+                       f"{b.lift_deg:.2f} ({b.lift_deg - tr['lift_deg']:+.2f})")
+    bt.add_row("truth", f"{tr['angle_deg']:.2f}", f"{tr['lift_deg']:.2f}")
+    console.print(bt)
     console.print(f"annotated images -> {out}/")
 
 
@@ -219,9 +255,10 @@ def measure(
             if not calibrated:
                 console.print(f"[yellow]no intrinsics file — assuming a {cfg.hfov_deg:.0f}° pinhole; "
                               "metrics will be rough[/yellow]")
-        results, dets, bend = mono_frame(img, cfg, cam, det)
-        rows += [{"frame": idx, **r.metrics.to_dict()} for r in results]
-        rows += _bend_rows(idx, bend)
+        results, dets, bend, boom = mono_frame(img, cfg, cam, det)
+        rows += [{"frame": idx, **r.metrics.to_dict(), "twist_vs_boom_deg": r.extra.get("twist_vs_boom_deg")}
+                 for r in results]
+        rows += _bend_rows(idx, bend) + _boom_rows(idx, boom)
         if out:
             vis = draw_results(img, results, dets, f"mono / {kind} / frame {idx}")
             if source.suffix.lower() in VIDEO_EXT:
@@ -238,6 +275,8 @@ def measure(
     console.print(_table(results, f"{source.name} (last frame) — {len(results)}/{len(cfg.stripes)} stripes"))
     if cam is not None and cfg.mast_markers.enabled:
         console.print(_bend_table(bend, cfg.luff_m, "mast bend (last frame)"))
+    if cam is not None and (line := _boom_line(boom, cfg.boom.enabled)):
+        console.print(line)
     if csv:
         _write_csv(csv, rows)
         console.print(f"csv -> {csv}")
@@ -266,16 +305,17 @@ def stereo(
         console.print(f"[red]no stereo calibration at {cfg.stereo.rig}[/red] — run `occnet calib stereo` first")
         raise typer.Exit(1)
     det, kind = _detector(cfg, detector, weights)
-    views, rows, results, last, bend = None, [], [], None, None
+    views, rows, results, last, bend, boom = None, [], [], None, None, None
     for (idx, ia), (_, ib) in zip(_frames(source_a, max_frames), _frames(source_b, max_frames)):
         if views is None:
             views = cfg.stereo_cameras([(ia.shape[1], ia.shape[0]), (ib.shape[1], ib.shape[0])])
-        results, dets_a, _, bend = stereo_frame(ia, ib, cfg, views, det)
+        results, dets_a, _, bend, boom = stereo_frame(ia, ib, cfg, views, det)
         rows += [{"frame": idx, **r.metrics.to_dict(), "plane_tilt_deg": r.extra.get("plane_tilt_deg"),
                   "mast_fwd_m": r.extra.get("mast_fwd_m"), "mast_stbd_m": r.extra.get("mast_stbd_m"),
-                  "luff_source": r.extra.get("luff_source"), "rms_px": r.extra.get("rms_px")}
+                  "luff_source": r.extra.get("luff_source"), "rms_px": r.extra.get("rms_px"),
+                  "twist_vs_boom_deg": r.extra.get("twist_vs_boom_deg")}
                  for r in results]
-        rows += _bend_rows(idx, bend)
+        rows += _bend_rows(idx, bend) + _boom_rows(idx, boom)
         last = (ia, ib, dets_a)
     if out and last is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +332,8 @@ def stereo(
             tb.add_row(r.metrics.name, f"{r.metrics.height_m:.2f}", f"{100 * r.extra['mast_fwd_m']:+.1f}",
                        f"{100 * r.extra['mast_stbd_m']:+.1f}")
         console.print(tb)
+    if views is not None and (line := _boom_line(boom, cfg.boom.enabled)):
+        console.print(line)
     if csv:
         _write_csv(csv, rows)
         console.print(f"csv -> {csv}")

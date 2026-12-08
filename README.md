@@ -264,7 +264,8 @@ programmes do (the VSPARS approach): find each stripe in the image, place it in
 |---|---|
 | camber % | deepest point of the stripe from its chord, as % of chord |
 | draft % | where that deepest point sits, % of chord from the luff |
-| twist ° | chord angle from the boom line, positive = leech to starboard |
+| twist ° | chord angle off the boat's centreline (the sheeting angle), positive = leech to starboard |
+| vs boom ° | the same angle measured from the boom, with a band on the boom (see below) |
 | entry / exit ° | angle of the stripe to its chord at the luff / leech |
 
 It does **not** use the occupancy grid. A sail is a thin, smooth, moving
@@ -275,7 +276,8 @@ give a handful of well-defined curves instead, and geometry does the rest.
 ### Coordinates and config
 
 Everything is in a **boat frame**: origin at the tack (mast at boom height),
-**+x aft along the boom, +y to starboard, +z up the mast**, metres.
+**+x aft along the centreline, +y to starboard, +z up the mast**, metres. The
+boom swings in this frame, so the cameras must be fixed to the hull.
 `configs/sail.yaml` holds the luff length, each stripe's height up the luff and
 colour, and where the camera sits (a position and a point it looks at — what
 you can measure on deck with a tape). Calibrate the camera's intrinsics with
@@ -293,7 +295,7 @@ uv run occnet sail stereo left.mp4 right.mp4 -o out/sail_stereo.png             
 - **One camera** (`measure`) assumes every stripe flies **level** at its luff
   height, so each pixel ray meets exactly one 3D point. Cheap and robust, but
   blind to a stripe whose leech end rises or drops: in the demo a 20 cm rise
-  becomes a ~1.8° twist error.
+  becomes a ~2° twist error.
 - **Two cameras** (`stereo`) fit each stripe as a whole — plane tilt, chord,
   camber line and luff position — to both images at once, so the plane is
   solved rather than assumed. Calibrate the pair with `occnet calib stereo`
@@ -301,11 +303,12 @@ uv run occnet sail stereo left.mp4 right.mp4 -o out/sail_stereo.png             
 - **Mast bend.** One camera takes each luff point from the image, so bend
   barely affects it. Two cameras fit the luff point too (`fit_mast_bend: true`,
   the default) and report it as the mast's offset from the straight
-  tack-to-head line at each stripe, i.e. a measured bend curve. Pinning the
-  luff to a straight mast instead turns a 20 cm bend into up to 18% draft,
-  2.4% camber and 2.5° twist error at the top stripe; fitting it keeps those
-  under 2%, 0.4% and 1°, and recovers the bend itself to ~2 cm. For a denser,
-  more precise curve, put targets on the mast (next section).
+  tack-to-head line at each stripe, i.e. a measured bend curve, to ~1 cm.
+  What assuming a straight mast costs depends on the viewing geometry: from
+  the default cameras a 20 cm bend costs little (0.6% camber, 0.35° twist),
+  but from cameras aimed high at mid-sail it cost up to 18% draft, 2.4% camber
+  and 2.5° twist at the top stripe. For a denser, more precise curve, put
+  targets on the mast (below).
 - **Detectors.** `--detector color` thresholds the configured stripe colours;
   no training, fine for clean footage. `--detector yolo` uses a YOLO pose model
   that predicts 11 luff-to-leech keypoints per stripe, for glare, shadows and
@@ -330,13 +333,15 @@ noise σ=3, worst of the three stripes):
 
 | Method | camber error | draft error | twist error |
 |---|---|---|---|
-| one camera, straight mast | ≤ 0.95 %-chord | ≤ 1.6 %-chord | ≤ 1.8° (misses the rise) |
-| two cameras, straight mast | ≤ 0.52 %-chord | ≤ 1.9 %-chord | ≤ 0.77° |
-| one camera, 20 cm mast bend | ≤ 0.70 %-chord | ≤ 3.0 %-chord | ≤ 2.3° (misses the rise) |
-| two cameras, 20 cm mast bend | ≤ 0.34 %-chord | ≤ 2.2 %-chord | ≤ 0.76° |
+| one camera, straight mast | ≤ 0.18 %-chord | ≤ 0.9 %-chord | ≤ 2.2° (misses the rise) |
+| two cameras, straight mast | ≤ 0.27 %-chord | ≤ 1.0 %-chord | ≤ 0.28° |
+| one camera, 20 cm mast bend | ≤ 0.29 %-chord | ≤ 1.1 %-chord | ≤ 2.3° (misses the rise) |
+| two cameras, 20 cm mast bend | ≤ 0.47 %-chord | ≤ 0.9 %-chord | ≤ 0.34° |
 
-Most of the two-camera twist error sits on the top stripe, where one pixel is
-~1.3 cm and the chord is 1.4 m (see the resolution rule above).
+The default cameras aim low (about 20% up the luff) so that the head and the
+boom band are both in frame. That also helped the stripes: from cameras aimed
+at mid-sail, two-camera twist errors reached 0.77°, mostly on the top stripe,
+where one pixel is ~1.3 cm and the chord is 1.4 m.
 
 Draft carries a ~1–2% bias from fitting a smooth cubic camber line to the
 synthetic NACA section; camber and twist do not.
@@ -377,15 +382,15 @@ Measured with a 20 cm forward bend (`--rise 0.2`, noise σ=3):
 
 | | bend error per target | max bend | stereo twist error (mean / worst) |
 |---|---|---|---|
-| 4 bands, one camera | ≤ 0.5 cm | 20.0 cm | — |
-| 4 bands, two cameras | ≤ 0.4 cm | 20.0 cm | 0.09° / 0.23° (luff pinned) |
-| 3 ArUco 25 cm, one camera | ≤ 0.8 cm | 20.4 cm | — |
-| 3 ArUco 25 cm, two cameras | ≤ 0.5 cm | 20.0 cm | — |
-| no targets, two cameras | ~2 cm (at stripes) | — | 0.39° / 0.77° (luff fitted) |
+| 4 bands, one camera | ≤ 0.3 cm | 20.0 cm | — |
+| 4 bands, two cameras | ≤ 0.2 cm | 19.9 cm | 0.11° / 0.22° (luff pinned) |
+| 3 ArUco 25 cm, one camera | ≤ 0.4 cm | 20.8 cm | — |
+| 3 ArUco 25 cm, two cameras | ≤ 0.2 cm | 20.4 cm | — |
+| no targets, two cameras | ~1 cm (at stripes) | — | 0.22° / 0.34° (luff fitted) |
 
-Pinning the luff to the targets cuts the stereo twist error about four times;
-camber is unchanged and draft about 0.4 %-chord worse (36 fits over four seeds
-and three sail shapes).
+Pinning the luff to the targets halves the stereo twist error; camber and
+draft get slightly worse (mean 0.18 → 0.23 and 0.64 → 0.83 %-chord, 36 fits
+over four seeds and three sail shapes).
 
 **Tilt from the marker's distortion.** An ArUco square's perspective distortion
 gives its full orientation (PnP), so in principle it tells which way that part
@@ -398,6 +403,30 @@ facing direction only when both conditions hold, and otherwise ignores the
 orientation. Bands give none. For mast lean or rotation, the positions of
 several targets are the better measurement: a straight line through them is
 the lean, and their curve is the bend.
+
+### Boom angle
+
+How far the boom is eased, and how far it lifts, from one 5 cm tape band round
+the boom (`boom:` in `configs/sail.yaml`, a colour nothing else uses). The demo
+always includes one, 3 m out.
+
+The boom pivots at the gooseneck, so a band a known distance along it lies on a
+sphere of that radius round the gooseneck. **One camera** meets that sphere
+with the band's pixel ray, which gives angle and lift together without
+assuming the boom is level. **Two cameras** triangulate the band, and the
+configured distance is only a check. On synthetic boats with the boom between
+3° to port and 12° to starboard and lifted up to 4°, both angle and lift come
+out within 0.03° (one camera) and 0.12° (two cameras). One pixel at the band,
+3 m out, is about 4 mm, a twelfth of a degree.
+
+With the boom known, each stripe's twist is also reported relative to the boom
+(`vs boom °`), which is twist in the sailmaker's sense, separate from how far
+the whole sail is sheeted.
+
+Requirements: the cameras are fixed to the hull (a camera on the boom swings
+with it), the band stays in frame across the boom's range, and `gooseneck` and
+`distance_m` are measured with a tape. An error of 1 cm in `distance_m` moves
+the one-camera angle by about 0.15°; two cameras do not depend on it.
 
 ### Training the YOLO stripe detector
 
@@ -506,6 +535,7 @@ src/occnet/
     measure.py      One-camera (level stripes) and two-camera (fitted plane) sections
     section.py      Camber, draft, twist, entry/exit from a section
     mast.py         Mast targets (tape bands, ArUco) and the bend curve
+    boom.py         Boom angle and lift from a band on the boom
     dataset.py      YOLO pose dataset writer and training call
 scripts/
   selftest.py     Synthetic end-to-end validation — no cameras needed
@@ -525,10 +555,11 @@ against synthetic ground truth. No hardware required.
 uv run python scripts/selftest.py
 ```
 
-Current: 70 checks, all passing — focal length recovered to 0.12%, stereo
+Current: 72 checks, all passing — focal length recovered to 0.12%, stereo
 baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
 one camera, twist to under 1.25° from two, and a 20 cm mast bend
-recovered to under 3 cm from the stripes, or under 1 cm from mast targets.
+recovered to under 3 cm from the stripes, or under 1 cm from mast targets;
+boom angle and lift to under 0.2°.
 
 ## Conventions
 

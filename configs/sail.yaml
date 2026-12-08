@@ -1,7 +1,7 @@
 # occnet sail — mainsail flying-shape measurement from draft stripes.
 #
 # Boat frame, metres: origin at the tack (mast at boom height), +x aft along
-# the boom, +y to starboard, +z up the mast. Measure the numbers below on the
+# the centreline, +y to starboard, +z up the mast. The boom swings in it. Measure the numbers below on the
 # boat with a tape; every metric downstream is only as good as they are.
 
 luff_m: 10.0                 # tack to head along the mast
@@ -17,10 +17,11 @@ stripes:
   - {name: s75, height_m: 7.5, color: green, width_m: 0.05}
 
 # Single camera (`occnet sail measure`): where it sits and what it looks at.
-# Put it below the boom, off the centreline, looking up at mid-sail.
+# Put it below the boom, off the centreline, aimed low enough that both the
+# head and the boom band are in frame (with a 100 deg lens, at about 20% luff).
 camera:
   eye: [0.6, -2.2, -0.5]
-  target: [1.6, 1.2, 4.5]
+  target: [2.0, 1.25, 2.0]
   up: [1.0, 0.0, 0.0]        # which boat direction appears as "up" in the image
 intrinsics: null             # e.g. data/calib/iphone.json from `occnet calib intrinsics`
 hfov_deg: 100.0              # only used when intrinsics is null
@@ -34,7 +35,7 @@ stereo:
   cameras: [builtin, iphone]
   reference_pose:
     eye: [0.6, -2.7, -0.5]
-    target: [1.6, 1.2, 4.5]
+    target: [2.0, 1.25, 2.0]
     up: [1.0, 0.0, 0.0]
 
 detector: color              # color | yolo
@@ -42,12 +43,13 @@ yolo_weights: null           # e.g. out/sail_yolo/stripes/weights/best.pt
 fit_degree: 3
 # Stereo: measure mast bend (each stripe's luff may move off the straight mast
 # line) instead of assuming a straight mast. Leave on unless the mast is known
-# straight; ignoring a 20 cm bend costs up to ~18% draft and 2.5 deg twist.
+# straight. How much ignoring bend costs depends on the camera geometry: from
+# a camera aimed high at mid-sail a 20 cm bend cost up to 18% draft.
 fit_mast_bend: true
 
 # Targets on the mast for measuring bend directly (optional; delete the list to
 # turn off). With two or more found, `measure` and `stereo` print the bend, and
-# stereo pins each stripe's luff to it, which cuts the twist error ~4x versus
+# stereo pins each stripe's luff to it, which halves the twist error versus
 # solving for the luff. Place them clear of the stripe heights (>= 0.5 m): on
 # the mast they sit in front of the luff and would hide the stripe's luff end.
 #   band:  coloured tape wrapped round the mast, 5 cm wide, a colour no stripe
@@ -68,3 +70,14 @@ mast_markers:
   size_m: 0.12                # aruco only: printed side length
   mast_radius_m: 0.045        # aruco only: marker face to mast axis
   luff_from_axis_m: [0.06, 0.0]   # sail track relative to the mast axis, boat x/y
+
+# Boom angle (how far the boom is eased) and lift, from a tape band round the
+# boom. distance_m is measured along the boom from the gooseneck pivot to the
+# middle of the band; 0 turns it off. Farther out resolves the angle better,
+# but the band must stay in the camera's frame. The camera must be fixed to
+# the hull. Each stripe's twist is then also reported relative to the boom.
+boom:
+  distance_m: 3.0
+  color: orange               # a colour no stripe or mast band uses
+  width_m: 0.05
+  gooseneck: [0.0, 0.0, -0.08]  # the boom's pivot, boat frame

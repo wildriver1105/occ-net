@@ -110,12 +110,14 @@ def render_sail(
     grid=(48, 36),
     mast_markers=None,
     face_toward=None,
+    boom_target=None,
 ) -> RenderResult:
     """Render the sail, its stripes, boom and mast, and optional mast targets.
 
     ``mast_markers`` is a :class:`~occnet.sail.mast.MastMarkers`; ArUco plates
     are angled toward ``face_toward`` (default: this camera), the way they
-    would be mounted for a deck camera.
+    would be mounted for a deck camera. ``boom_target`` is a
+    :class:`~occnet.sail.boom.BoomTarget`: a tape band round the boom.
     """
     rng = rng or np.random.default_rng(0)
     style = style or RenderStyle()
@@ -180,13 +182,14 @@ def render_sail(
         ))
 
     if style.draw_mast:
-        # Boom along the foot, then the mast just forward of the luff, so the
-        # mast occludes the luff ends of the stripes the way a real one does.
-        foot = shape.surface(np.zeros(60), np.linspace(0, 1, 60))
+        # The boom, straight from the gooseneck through the clew, then the
+        # mast just forward of the luff, so the mast occludes the luff ends of
+        # the stripes the way a real one does.
+        boom = np.stack([shape.boom_point(d) for d in np.linspace(0, shape.boom_length_m, 60)])
         mz = np.linspace(-0.5, shape.luff_m * 1.05, 60)
         mdx, mdy = shape.luff_offset(np.clip(mz / shape.luff_m, 0, 1))
         mast = np.stack([mdx - MAST_FWD_OF_LUFF_M, mdy, mz], 1)
-        for line, width_m, col in ((foot + [0, 0, -0.08], 0.07, (60, 60, 60)),
+        for line, width_m, col in ((boom, 2 * BOOM_RADIUS_M, (60, 60, 60)),
                                    (mast, 2 * MAST_RADIUS_M, (70, 70, 75))):
             luv, lz = project(cam, T_boat_cam, line)
             for k in range(len(line) - 1):
@@ -197,6 +200,12 @@ def render_sail(
                     continue
                 cv2.line(img, tuple(np.round(luv[k] * 16).astype(int)),
                          tuple(np.round(luv[k + 1] * 16).astype(int)), col, th, cv2.LINE_AA, shift=4)
+
+    if boom_target is not None and boom_target.enabled and style.draw_mast:
+        _draw_band(img, cam, T_boat_cam,
+                   [shape.boom_point(d) for d in np.linspace(boom_target.distance_m - boom_target.width_m / 2,
+                                                             boom_target.distance_m + boom_target.width_m / 2, 4)],
+                   2 * BOOM_RADIUS_M * 1.06, STRIPE_BGR.get(boom_target.color, STRIPE_BGR["orange"]))
 
     if mast_markers is not None and mast_markers.enabled and style.draw_mast:
         _draw_mast_markers(img, shape, cam, T_boat_cam, mast_markers,
@@ -211,6 +220,19 @@ def render_sail(
 
 MAST_FWD_OF_LUFF_M = 0.06  # mast axis sits this far forward of the luff
 MAST_RADIUS_M = 0.045
+BOOM_RADIUS_M = 0.035
+
+
+def _draw_band(img, cam, T, pts, diameter_m: float, col) -> None:
+    """Tape round a spar: a short thick segment along the spar's axis."""
+    pts = np.asarray(pts, float)
+    uv, z = project(cam, T, pts)
+    if np.any(z < 0.05):
+        return
+    th = max(1, int(round(cam.fx * diameter_m / z.mean())))
+    for k in range(len(pts) - 1):
+        cv2.line(img, tuple(np.round(uv[k] * 16).astype(int)), tuple(np.round(uv[k + 1] * 16).astype(int)),
+                 col, th, cv2.LINE_8, shift=4)
 
 
 def mast_axis_point(shape: SailShape, z: float) -> np.ndarray:
@@ -272,13 +294,20 @@ def default_camera(width: int = 1280, height: int = 960, hfov_deg: float = 100.0
     return CameraModel.guess("sailcam", width, height, hfov_deg=hfov_deg)
 
 
+def default_target(shape: SailShape) -> np.ndarray:
+    """Where the deck cameras aim: low enough to keep the head and the outer
+    boom both in a 100 degree frame, so one camera sees stripes and boom angle."""
+    f, lw = shape.foot_chord_m, shape.leeward
+    return np.array([0.5 * f, 0.3125 * f * lw, 0.2 * shape.luff_m])
+
+
 def default_mono_pose(shape: SailShape) -> np.ndarray:
     """A VSPARS-like camera: on deck near the mast, looking up at the sail."""
     from .model import look_at
 
     f, lw = shape.foot_chord_m, shape.leeward
     eye = np.array([0.15 * f, -0.55 * f * lw, -0.5])  # windward deck, below the boom
-    target = np.array([0.4 * f, 0.3 * lw, 0.45 * shape.luff_m])
+    target = default_target(shape)
     return look_at(eye, target, up=(1.0, 0.0, 0.0))
 
 
@@ -292,7 +321,7 @@ def default_stereo_poses(shape: SailShape, baseline_m: float = 1.0) -> tuple[np.
     from .model import look_at
 
     f, lw = shape.foot_chord_m, shape.leeward
-    target = np.array([0.4 * f, 0.3 * lw, 0.45 * shape.luff_m])
+    target = default_target(shape)
     centre = np.array([0.15 * f, -0.55 * f * lw, -0.5])
     off = np.array([0.0, baseline_m / 2, 0.0])
     return (look_at(centre - off, target, up=(1.0, 0.0, 0.0)),

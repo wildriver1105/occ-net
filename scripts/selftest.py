@@ -531,6 +531,30 @@ def test_sail() -> None:
             else:
                 check("luffs pinned to the marker curve: every stripe fitted", False, f"{sorted(sk)}")
 
+    # Boom angle from a band on the boom: one camera intersects its ray with
+    # the boom-length sphere round the gooseneck, two cameras triangulate.
+    from occnet.sail.boom import BoomTarget, measure_boom
+
+    worst = {1: (0.0, 0.0), 2: (0.0, 0.0)}
+    for kw in ({}, {"twist_deg": (12.0, 18.0, 25.0)}, {"twist_deg": (-3.0, 4.0, 12.0)},
+               {"leech_rise_m": (0.3, 0.2, 0.2)}):
+        sh = SailShape(**kw)
+        tgt = BoomTarget(distance_m=3.0, gooseneck=list(sh.gooseneck))
+        tb = sh.boom_truth()
+        Tm = default_mono_pose(sh)
+        Ta, Tb = default_stereo_poses(sh)
+        im = {k: render_sail(sh, stripes, cam, T, boom_target=tgt).image for k, T in (("m", Tm), ("a", Ta), ("b", Tb))}
+        for n, r in ((1, measure_boom([im["m"]], [(cam, Tm)], tgt)),
+                     (2, measure_boom([im["a"], im["b"]], [(cam, Ta), (cam, Tb)], tgt))):
+            if r is None or r.n_views != n:
+                worst[n] = (99.0, 99.0)
+                continue
+            worst[n] = (max(worst[n][0], abs(r.angle_deg - tb["angle_deg"])),
+                        max(worst[n][1], abs(r.lift_deg - tb["lift_deg"])))
+    for n, label in ((1, "one camera"), (2, "two cameras")):
+        check(f"boom angle and lift within 0.2 deg, {label}", max(worst[n]) < 0.2,
+              f"max error angle {worst[n][0]:.2f}, lift {worst[n][1]:.2f} deg (boom -3..12 deg, lifted to 4 deg)")
+
     from occnet.sail.mast import orientation_reliable
 
     sq = np.array([[0, 0], [60, 0], [60, 60], [0, 60]], float)

@@ -5,8 +5,8 @@ its position are exactly the camber and draft parameters. That makes the
 synthetic sail a clean reference: whatever the measurement pipeline reports
 can be compared against numbers that are true by construction.
 
-Boat frame (see ``section.py``): origin at the tack, +x aft along the boom,
-+y to starboard, +z up the mast.
+Boat frame (see ``section.py``): origin at the tack, +x aft along the boat's
+centreline, +y to starboard, +z up the mast. The boom swings in this frame.
 """
 
 from __future__ import annotations
@@ -53,6 +53,33 @@ class SailShape:
     # true camber/draft/twist are unchanged; only where the luff sits moves.
     mast_bend_m: float = 0.0
     mast_side_m: float = 0.0
+    # The boom runs straight from the gooseneck, just below the tack, through
+    # the clew, so it swings out with the foot's twist and lifts with its rise.
+    boom_drop_m: float = 0.08
+    boom_overhang_m: float = 0.25  # boom beyond the clew
+
+    @property
+    def gooseneck(self) -> np.ndarray:
+        return self.surface(0.0, 0.0) - np.array([0.0, 0.0, self.boom_drop_m])
+
+    @property
+    def boom_dir(self) -> np.ndarray:
+        d = self.surface(0.0, 1.0) - self.surface(0.0, 0.0)
+        return d / np.linalg.norm(d)
+
+    @property
+    def boom_length_m(self) -> float:
+        return float(np.linalg.norm(self.surface(0.0, 1.0) - self.surface(0.0, 0.0))) + self.boom_overhang_m
+
+    def boom_point(self, dist_m: float) -> np.ndarray:
+        """Point on the boom axis ``dist_m`` aft of the gooseneck."""
+        return self.gooseneck + dist_m * self.boom_dir
+
+    def boom_truth(self) -> dict:
+        """Boom angle off the centreline (+ starboard) and lift above horizontal, degrees."""
+        d = self.boom_dir
+        return {"angle_deg": float(np.degrees(np.arctan2(d[1], d[0]))),
+                "lift_deg": float(np.degrees(np.arcsin(np.clip(d[2], -1, 1))))}
 
     def luff_offset(self, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         shape = 4 * np.asarray(s, float) * (1 - np.asarray(s, float))

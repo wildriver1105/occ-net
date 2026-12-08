@@ -1,7 +1,7 @@
 """``configs/sail.yaml``: the sail, its stripes, and where the cameras sit.
 
 Everything is in the boat frame: origin at the tack (mast at boom height), +x
-aft along the boom, +y to starboard, +z up the mast, metres. Camera poses are
+aft along the centreline, +y to starboard, +z up the mast, metres. Camera poses are
 given as a position and a point the camera looks at, which is what you can
 actually measure on a boat with a tape.
 """
@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 
 from ..geometry import CameraModel, RigCalibration
+from .boom import BoomTarget
 from .mast import MastMarkers
 from .model import MastLine, StripeSpec, default_stripes, look_at
 
@@ -43,7 +44,7 @@ class StereoSetup:
     cameras: list[str] = field(default_factory=lambda: ["builtin", "iphone"])
     # Pose of the rig's *reference* camera in the boat frame; the other camera
     # follows from the solved extrinsics.
-    reference_pose: CameraPose = field(default_factory=lambda: CameraPose([0.6, -2.2, -0.5], [1.6, 0.3, 4.5]))
+    reference_pose: CameraPose = field(default_factory=lambda: CameraPose([0.6, -2.7, -0.5], [2.0, 1.25, 2.0]))
 
 
 @dataclass
@@ -52,7 +53,7 @@ class SailConfig:
     mast_base: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     mast_top: list[float] | None = None  # defaults to straight up, luff_m long
     stripes: list[StripeSpec] = field(default_factory=lambda: default_stripes(10.0))
-    camera: CameraPose = field(default_factory=lambda: CameraPose([0.6, -2.2, -0.5], [1.6, 1.2, 4.5]))
+    camera: CameraPose = field(default_factory=lambda: CameraPose([0.6, -2.2, -0.5], [2.0, 1.25, 2.0]))
     intrinsics: str | None = None  # CameraModel json from `occnet calib intrinsics`
     hfov_deg: float = 100.0  # used only when there is no intrinsics file
     stereo: StereoSetup = field(default_factory=StereoSetup)
@@ -67,6 +68,8 @@ class SailConfig:
     # found, their bend curve is measured directly and, in stereo, each stripe's
     # luff is pinned to it instead of being solved for.
     mast_markers: MastMarkers = field(default_factory=MastMarkers)
+    # A tape band on the boom, for boom angle (sheeting) and lift.
+    boom: BoomTarget = field(default_factory=BoomTarget)
 
     @property
     def mast(self) -> MastLine:
@@ -114,6 +117,7 @@ class SailConfig:
             "fit_degree": self.fit_degree,
             "fit_mast_bend": self.fit_mast_bend,
             "mast_markers": self.mast_markers.to_dict(),
+            "boom": self.boom.to_dict(),
         }
 
     @classmethod
@@ -141,6 +145,7 @@ class SailConfig:
             fit_degree=int(d.get("fit_degree", 3)),
             fit_mast_bend=bool(d.get("fit_mast_bend", True)),
             mast_markers=MastMarkers.from_dict(d.get("mast_markers")),
+            boom=BoomTarget.from_dict(d.get("boom")),
         )
 
     @classmethod

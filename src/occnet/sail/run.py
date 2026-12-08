@@ -11,6 +11,7 @@ import numpy as np
 from ..geometry import CameraModel
 from .config import SailConfig
 from .detect import assign_stripes
+from .boom import BoomResult, BoomTarget, measure_boom
 from .mast import MastCurve, MastMarkers, MastPoint, detect_markers, locate_markers
 from .measure import SectionResult, measure_mono, measure_stereo
 from .model import MastLine, SailShape, StripeSpec
@@ -38,8 +39,16 @@ def measure_mast(images: list[np.ndarray], views: list[tuple[CameraModel, np.nda
     return MastBend(points, MastCurve.fit(points, spec), len(spec.markers))
 
 
+def add_boom_twist(results: list[SectionResult], boom: BoomResult | None) -> None:
+    """Each stripe's twist relative to the boom (twist proper), next to its sheeting angle."""
+    if boom is None:
+        return
+    for r in results:
+        r.extra["twist_vs_boom_deg"] = r.metrics.twist_deg - boom.angle_deg
+
+
 def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector):
-    """One camera: stripe sections, detections, and mast bend if markers are configured.
+    """One camera: sections, detections, mast bend and boom, when targets are configured.
 
     Bend does not change the single-camera sections (each stripe is put in its
     level plane by its own pixels, wherever the luff is), so it is only reported.
@@ -48,7 +57,10 @@ def mono_frame(image: np.ndarray, cfg: SailConfig, cam: CameraModel, detector):
     dets = detector.detect(image)
     named = assign_stripes(dets, cfg.stripes, cam, T, cfg.mast)
     bend = measure_mast([image], [(cam, T)], cfg.mast_markers, cfg.mast)
-    return measure_mono(named, cfg.heights, cam, T, cfg.fit_degree), dets, bend
+    boom = measure_boom([image], [(cam, T)], cfg.boom)
+    res = measure_mono(named, cfg.heights, cam, T, cfg.fit_degree)
+    add_boom_twist(res, boom)
+    return res, dets, bend, boom
 
 
 def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector):
@@ -60,7 +72,9 @@ def stereo_frame(img_a, img_b, cfg: SailConfig, views, detector):
     bend = measure_mast([img_a, img_b], views, cfg.mast_markers, cfg.mast)
     res = measure_stereo(na, nb, cfg.heights, cfg.mast, cam_a, T_a, cam_b, T_b, cfg.fit_degree,
                          fit_luff=cfg.fit_mast_bend, mast_curve=bend.curve if bend else None)
-    return res, dets_a, dets_b, bend
+    boom = measure_boom([img_a, img_b], views, cfg.boom)
+    add_boom_twist(res, boom)
+    return res, dets_a, dets_b, bend, boom
 
 
 @dataclass
@@ -118,8 +132,9 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
              seed: int = 0, bend_m: float = 0.0, markers: str | None = None):
     """Render the reference scene, measure it every available way.
 
-    Returns the stripe comparisons and, when ``markers`` is set, a dict of
-    marker bend results per method (``mono``, ``stereo``) for checking.
+    Returns the stripe comparisons and a dict of extras: ``mast`` (marker bend
+    per method, when ``markers`` is set), ``boom`` (boom angle per method) and
+    ``boom_truth``. The demo always puts a band on the boom, 3 m out.
     """
     import cv2
 
@@ -135,9 +150,11 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
     mm = cfg.mast_markers if cfg.mast_markers.enabled else None
     # ArUco plates are aimed at a point between the cameras, as you would rig them.
     aim = (T_a[:3, 3] + T_b[:3, 3]) / 2
-    img_m = render_sail(shape, cfg.stripes, cam, T_mono, style, rng, mast_markers=mm, face_toward=aim).image
-    img_a = render_sail(shape, cfg.stripes, cam, T_a, style, rng, mast_markers=mm, face_toward=aim).image
-    img_b = render_sail(shape, cfg.stripes, cam, T_b, style, rng, mast_markers=mm, face_toward=aim).image
+    boom = BoomTarget(distance_m=3.0, gooseneck=[float(v) for v in shape.gooseneck])
+    kw = dict(mast_markers=mm, face_toward=aim, boom_target=boom)
+    img_m = render_sail(shape, cfg.stripes, cam, T_mono, style, rng, **kw).image
+    img_a = render_sail(shape, cfg.stripes, cam, T_a, style, rng, **kw).image
+    img_b = render_sail(shape, cfg.stripes, cam, T_b, style, rng, **kw).image
     truth = {s.name: shape.truth(s.height_m) for s in cfg.stripes}
 
     detectors = {"color": ColorStripeDetector([s.color for s in cfg.stripes])}
@@ -149,6 +166,8 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
         bends["mono"] = measure_mast([img_m], [(cam, T_mono)], mm, cfg.mast)
         bends["stereo"] = measure_mast([img_a, img_b], [(cam, T_a), (cam, T_b)], mm, cfg.mast)
     curve = bends["stereo"].curve if "stereo" in bends else None
+    booms = {"mono": measure_boom([img_m], [(cam, T_mono)], boom),
+             "stereo": measure_boom([img_a, img_b], [(cam, T_a), (cam, T_b)], boom)}
 
     comps: list[Comparison] = []
     for dname, det in detectors.items():
@@ -167,7 +186,7 @@ def run_demo(out_dir: str | Path = "out/sail", rise_m: float = 0.2, weights: str
             res_k = measure_stereo(na, nb, cfg.heights, cfg.mast, cam, T_a, cam, T_b, cfg.fit_degree,
                                    mast_curve=curve)
             comps += compare(f"stereo+markers/{dname}", res_k, truth)
-    return comps, bends
+    return comps, {"mast": bends, "boom": booms, "boom_truth": shape.boom_truth()}
 
 
 def evaluate_dataset(data_dir: str | Path, detector, split: str = "val", limit: int | None = None):

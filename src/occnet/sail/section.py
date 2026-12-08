@@ -20,8 +20,9 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 # Boat frame used by the whole sail package (metres):
-#   origin at the tack (mast at boom height), +x aft along the boom,
-#   +y to starboard, +z up the mast. Right-handed.
+#   origin at the tack (mast at boom height), +x aft along the boat's
+#   centreline, +y to starboard, +z up the mast. Right-handed. The boom swings
+#   in this frame; a section's twist is its chord angle off the centreline.
 
 
 @dataclass
