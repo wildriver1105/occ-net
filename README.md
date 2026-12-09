@@ -395,6 +395,51 @@ Three things on that sail broke the old detector:
 - **Sun and shade:** the same tape was pale near the luff and dark under the
   sailor's shadow. The amber range covers both.
 
+**Curvature, load and lift on video.** `--video` writes an MP4 (H.264 through
+ffmpeg when it is installed) with every frame annotated:
+
+```bash
+uv run occnet sail image photos/ --colors amber --stripes 3 --luff right --first upper \
+    --video out/sail_loads.mp4 --fps 4 [--alpha 2]
+```
+
+- Each stripe is coloured by its curvature × chord.
+- White arrows show the pressure difference across the cloth. They are normal
+  to it and point to leeward.
+- A coloured arrow shows the section's lift, drawn from its centre of
+  pressure.
+- A cyan arrow shows the flow coming in at the luff.
+- A side panel gives depth, draft, twist, ideal incidence, Cl and centre of
+  pressure per stripe. It also plots curvature and load along the chord, and Cl
+  and twist over the last 90 frames.
+
+The load comes from thin-airfoil theory on the stripe's camber line
+(`airfoil.py`), so it needs no wind data. By default it is taken at each
+section's ideal incidence, the angle at which the flow meets the luff with no
+suction peak, with telltales streaming on both sides. `--alpha` adds a fixed
+angle to that. It is potential flow (attached, inviscid), per unit span and in
+units of q × chord. Real sections carry 10–25% less and stall a few degrees
+past ideal, which this does not model.
+
+On the Sailemetry sample, reading and load take 9–13 ms a frame at
+`--scale 0.25`. All 346 photos, decoded at 27 MP and encoded to video, take
+46 s. Medians over the frames:
+
+| stripe | ideal incidence | Cl | centre of pressure |
+|---|---|---|---|
+| top | 0.9° | 0.61 | 43% |
+| middle | 1.6° | 1.07 | 44% |
+| bottom | 2.3° | 1.08 | 41% |
+
+In a few frames the reading is wrong, and the overlay shows it:
+
+- a sun-flare halo read as a stripe, at Cl 3.7;
+- stripes cut short by a rope or a glove;
+- tacks, when the sail is on the far side.
+
+Frames with fewer stripes than expected are marked, and they are left out of
+the time plots.
+
 ### Measured on synthetic ground truth
 
 `occnet sail demo --rise 0.2 [--bend 0.2]` (stripes not flying level, image
@@ -766,6 +811,8 @@ src/occnet/
     render.py       Synthetic stripe images for tests and training
     detect.py       Colour and YOLO stripe detectors, naming stripes by height
     imageplane.py   Sections read straight off the image (no camera pose); Sailemetry comparison
+    airfoil.py      Curvature and thin-airfoil load (Cl, centre of pressure, dCp) of a section
+    hud.py          Video overlay: curvature, load and lift arrows, side panel; H.264 writer
     measure.py      One-camera (level stripes) and two-camera (fitted plane) sections
     section.py      Camber, draft, twist, entry/exit from a section
     mast.py         Mast targets (tape bands, ArUco) and the bend curve
@@ -792,7 +839,7 @@ against synthetic ground truth. No hardware required.
 uv run python scripts/selftest.py
 ```
 
-Current: 101 checks, all passing — focal length recovered to 0.12%, stereo
+Current: 105 checks, all passing — focal length recovered to 0.12%, stereo
 baseline to 0.01 mm, rotation to 0.004°; sail camber to under 1 %-chord from
 one camera, twist to under 1.25° from two, and a 20 cm mast bend
 recovered to under 3 cm from the stripes, or under 1 cm from mast targets;
@@ -802,7 +849,9 @@ main-jib interaction from the flow solver; instrument errors recovered from
 simulated logs (wind angle offset within 1°, log factor within 1%);
 stripes or bands of the right colour but the wrong size dropped; and, read
 straight off an image, stripes cut by a shroud joined back to their full
-chord within 0.5%, with depth within 0.3 points and twist within 0.3°.
+chord within 0.5%, with depth within 0.3 points and twist within 0.3°; and
+thin-airfoil load matching the closed form for a parabolic arc (Cl = 4πh)
+within 0.1%.
 
 ## Conventions
 

@@ -858,6 +858,56 @@ def test_imageplane() -> None:
         check("a sail's own stripe colour, from its config, works by name and round-trips", ok)
 
 
+def test_loads() -> None:
+    print("\n[9e] curvature and thin-airfoil load of a section, and the video overlay")
+    import tempfile
+
+    from occnet.sail.airfoil import load_from_points, section_load
+    from occnet.sail.hud import FRAME_H, FRAME_W, Hud, VideoSink, stripe_loads
+    from occnet.sail.imageplane import section_from_curve
+
+    h = 0.10
+    L = section_load(np.array([4 * h, 0, 0, 0]))  # parabolic arc, 10% deep
+    mid = len(L.x) // 2
+    check("parabolic arc: ideal incidence 0, cl = 4*pi*h, load centred at half chord, curvature 8h",
+          abs(L.alpha_ideal_deg) < 1e-6 and abs(L.cl / (4 * np.pi * h) - 1) < 1e-3 and abs(L.x_cp - 0.5) < 1e-3
+          and abs(L.kappa_c[mid] - 8 * h) < 1e-3,
+          f"a_id {L.alpha_ideal_deg:.2g}, cl {L.cl:.4f} vs {4 * np.pi * h:.4f}, x_cp {L.x_cp:.4f}, k*c {L.kappa_c[mid]:.4f}")
+    L2 = section_load(np.array([4 * h, 0, 0, 0]), alpha_deg=2.0)
+    check("2 deg above ideal adds 2*pi*alpha to cl and moves the load forward",
+          abs(L2.cl - L.cl - 2 * np.pi * np.radians(2)) < 1e-3 and L2.x_cp < L.x_cp, f"dcl {L2.cl - L.cl:.4f}")
+
+    x = np.linspace(0, 1, 80)
+    z = 0.1 * np.sin(np.pi * x**0.7)  # draft forward of 40%
+    luff, c, a = np.array([900.0, 400.0]), 600.0, np.radians(15)
+    u = np.array([-np.cos(a), np.sin(a)])  # leech to the left of the luff, sloping down
+    nrm = np.array([u[1], -u[0]])
+    pts = luff + c * (x[:, None] * u + z[:, None] * nrm)
+    Lp, side = load_from_points(pts)
+    bulge = side * np.array([-u[1], u[0]])
+    check("a forward-draft stripe in pixels: positive ideal incidence, load forward of half chord, leeward = bulge",
+          Lp.alpha_ideal_deg > 0.5 and Lp.x_cp < 0.5 and bulge @ nrm > 0.99 and 0.8 < Lp.cl < 1.6,
+          f"a_id {Lp.alpha_ideal_deg:.2f} deg, cl {Lp.cl:.3f}, x_cp {Lp.x_cp:.3f}")
+
+    img = np.full((1200, 1600, 3), 90, np.uint8)
+    sec = section_from_curve(pts, "right", 0.0, index=1)
+    hud = Hud(1)
+    with tempfile.TemporaryDirectory() as tmp:
+        sink = VideoSink(f"{tmp}/v.mp4", 4)
+        frames = [hud.frame(img, stripe_loads([sec]), "f", i, 3, 10.0) for i in range(1, 4)]
+        for f in frames:
+            sink.write(f)
+        sink.close()
+        cap = cv2.VideoCapture(f"{tmp}/v.mp4")
+        n = 0
+        while cap.read()[0]:
+            n += 1
+        cap.release()
+        drawn = float(np.abs(frames[0][:, :1234].astype(int) - 90).mean())
+    check("the overlay renders 1920x1080 frames with the stripe drawn, and the video plays back",
+          frames[0].shape == (FRAME_H, FRAME_W, 3) and n == 3 and drawn > 1.0, f"{n} frames read back")
+
+
 def test_config() -> None:
     print("\n[10] configuration round-trip")
     import tempfile
@@ -892,6 +942,7 @@ def main() -> int:
     test_jib()
     test_calibration()
     test_imageplane()
+    test_loads()
     test_config()
 
     print(f"\n{len(PASSES)} passed, {len(FAILS)} failed")

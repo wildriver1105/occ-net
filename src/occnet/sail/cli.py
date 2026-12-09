@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -585,6 +586,11 @@ def image(
     reference: Optional[Path] = typer.Option(None, "--reference",
                                              help="Sailemetry output CSV for the same photos: score against it"),
     max_frames: Optional[int] = typer.Option(None, "--max-frames", "-n"),
+    video: Optional[Path] = typer.Option(
+        None, "--video", help="Write an MP4 with curvature, load and lift drawn on every frame"),
+    fps: float = typer.Option(4.0, "--fps", help="Video frame rate"),
+    alpha: float = typer.Option(0.0, "--alpha",
+                                help="Angle of attack for the load, degrees above each section's ideal incidence"),
 ) -> None:
     """Sections read straight off the image, for a camera with no measured pose.
 
@@ -609,15 +615,37 @@ def image(
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     results, rows = {}, []
-    for name, img in _named_frames(source, max_frames):
+    hud = sink = None
+    if video:
+        from .hud import Hud, VideoSink, stripe_loads
+
+        hud, sink = Hud(k, alpha), VideoSink(video, fps)
+        total = (sum(1 for p in source.iterdir() if p.suffix.lower() in IMAGE_EXT and not p.name.startswith("."))
+                 if source.is_dir() else 0)
+        if max_frames:
+            total = min(total, max_frames) if total else max_frames
+    for i, (name, img) in enumerate(_named_frames(source, max_frames), 1):
+        t0 = time.perf_counter()
         secs = read_image(img, det, k, luff=luff, first=first, zero_deg=zero_deg, scale=scale)
         results[name] = secs
-        rows += [{"image": name, **s.row()} for s in secs]
+        if hud:
+            loads = stripe_loads(secs, alpha)
+            ms = (time.perf_counter() - t0) * 1000
+            sink.write(hud.frame(img, loads, name, i, total or i, ms))
+            rows += [{"image": name, **sl.section.row(), "alpha_ideal_deg": sl.load.alpha_ideal_deg,
+                      "cl": sl.load.cl, "x_cp_pct": sl.load.x_cp * 100,
+                      "kappa_c_max": float(sl.load.kappa_c.max())} for sl in loads]
+        else:
+            rows += [{"image": name, **s.row()} for s in secs]
         if overlay:
             overlay.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(overlay / (Path(name.replace(":", "_")).stem + ".jpg")), draw(img, secs))
+    if sink:
+        sink.close()
     if not results:
         raise typer.BadParameter(f"no images in {source}")
+    if video:
+        console.print(f"video -> {video} ({len(results)} frames at {fps:g} fps)")
     full = sum(len(v) == k for v in results.values())
     console.print(f"{len(results)} frames; all {k} stripes found in {full}")
     t = Table(title=f"median over frames with all {k} stripes")
