@@ -593,7 +593,7 @@ def test_jib() -> None:
     from occnet.sail.config import SailConfig
     from occnet.sail.detect import ColorStripeDetector
     from occnet.sail.flow import Wind, flow_input, leeward_side, run_flow, sail_record, sail_stations, \
-        sections_record, trimmer_dir
+        sections_record, side_force_height, trimmer_dir
     from occnet.sail.measure import measure_stereo
     from occnet.sail.render import default_jib_stereo_poses, render_sail
     from occnet.sail.run import assign_view, demo_scene, foot_angle_deg
@@ -661,7 +661,7 @@ def test_jib() -> None:
           and abs(np.degrees(st[0].angle) - shape.boom_truth()["angle_deg"]) < 1e-6
           and all(a.z < b.z for a, b in zip(st, st[1:])),
           f"main z {[round(s.z, 2) for s in st]}, jib z {[round(s.z, 2) for s in sj]}")
-    inp = flow_input(truth, Wind(30, 7, 15, 5.5))
+    inp = flow_input(truth, Wind(-30, 7, 15, 5.5))
     check("flow input: runs together and each sail alone", [r["name"] for r in inp["runs"]] == ["both", "main", "jib"])
 
     try:
@@ -671,8 +671,27 @@ def test_jib() -> None:
         return
     rec = sections_record(cfg, {"main": sail_record(cfg, [], "main"), "jib": sail_record(cfg, res, "jib")})
     rec["sails"]["main"] = truth["sails"]["main"]
-    w = Wind(30, 7.0, 15, 5.5, 4.0)
+    w = Wind(-30, 7.0, 15, 5.5, 4.0)
     out_t, out_m = run_flow(truth, w), run_flow(rec, w)
+    z_side = side_force_height(out_t["runs"][0])
+    check("signed side loads close against the solver total", z_side is not None and 0 < z_side < cfg.luff_m)
+    import copy
+
+    mirror = copy.deepcopy(truth)
+    for sail in mirror["sails"].values():
+        for point in [sail["tack"], sail["head"]]:
+            point[1] *= -1
+        for section in sail["sections"]:
+            for point in section["points"]:
+                point[1] *= -1
+    mirror["sails"]["main"]["boom_angle_deg"] *= -1
+    for beta in (0, 5):
+        port = out_t if not beta else run_flow(truth, Wind(330, 7, 15, 5.5, 4, leeway_deg=beta), runs=["both"])
+        starboard = run_flow(mirror, Wind(30, 7, -15, 5.5, 4, leeway_deg=-beta), runs=["both"])
+        a, b = (o["runs"][0]["total"] for o in (port, starboard))
+        check(f"mirrored tacks agree with {beta}° leeway",
+              a["drive"] > 0 and all(np.isclose(a[k], b[k]) for k in ("drive", "lift", "drag", "heel")),
+              f"drive {a['drive']:.2f} vs {b['drive']:.2f} N")
     runs = {r["name"]: {s["key"]: s["total"] for s in r["sails"]} for r in out_t["runs"]}
     gain = runs["both"]["genoa"]["lift"] / runs["jib"]["genoa"]["lift"] - 1
     loss = runs["both"]["main"]["drive"] / runs["main"]["main"]["drive"] - 1
@@ -755,6 +774,97 @@ def test_calibration() -> None:
     wide = dataclasses.replace(bands, width_m=0.6)
     found = detect_markers(render_sail(shape, cfg.stripes, cam, T, mast_markers=wide).image, bands, cam, T, cfg.mast)
     check("mast-band-coloured blobs 60 cm long are not taken for 5 cm bands", not found, f"{len(found)} found")
+
+
+def test_instrument_faults() -> None:
+    print("\n[9d] onboard data conventions and fault injection")
+    from occnet.sail.calibrate import (BoatParams, Calibration, SpeedCurrent, apparent_wind, calibrate_log,
+                                       simulate_log, split_legs, true_wind)
+
+    log = [dict(t=i, awa=30 if i < 120 else 330, aws=12, stw=6, sog=6,
+                hdg=0 if i < 120 else 90, cog=0 if i < 120 else 90) for i in range(240)]
+    check("unsigned sensor angles split 30° and 330° into opposite tacks", len(split_legs(log)) == 2)
+    cal = Calibration()
+    cal.learn_speed(log)
+    speed = cal.speed
+    rows = []
+    corrupted = log[:-1] + [dict(log[-1], sog=60)]
+    replay, _ = calibrate_log(corrupted, corrected=rows)
+    check("quarantine a rejected fix in the corrected log and preserve the raw input",
+          rows[-1]["speed_fix_ok"] == 0 and rows[-1]["sog"] is None and rows[-1].get("tws") is None
+          and corrupted[-1]["sog"] == 60 and replay.speed.k == 1 and replay.speed.current[0] == 0)
+    noisy = simulate_log(30, seed=5)
+    single = Calibration()
+    single.learn_speed(split_legs(noisy)[0])
+    multi, _ = calibrate_log(noisy)
+    check("heading jitter cannot teach a wheel factor or block a real tack",
+          single.speed.k == 1 and not single.speed.varied_course and multi.speed.rejected < 10
+          and abs(multi.speed.k - 1.08) < 0.01)
+    before = (speed.theta, speed.P, speed.n)
+    for bad in [(6, 90, 60, 90), (6, 90, 6, 180), (60, 90, 6, 90), (6, 90, np.nan, 90)]:
+        speed.update(*bad)
+    check("speed spikes and bad course leave both axes, covariance and wheel factor untouched",
+          speed.rejected == 4 and before == (speed.theta, speed.P, speed.n) and speed.update(6, 90, 6, 90))
+    check("first GPS spike cannot initialise calibration", not SpeedCurrent().update(6, 0, 60, 0))
+    check("old calibration without a rejection count loads", SpeedCurrent(**{"n": 10}).rejected == 0)
+    missing = cal.correct(dict(awa=330, aws=12, stw=None, hdg=0, twa=1, twd=1, tws=1))
+    stopped = cal.correct(dict(awa=330, aws=12, stw=0, hdg=0))
+    check("missing speed clears stale true wind, zero speed is valid",
+          missing["awa"] == -30 and all(missing.get(k) is None for k in ("twa", "tws", "twd"))
+          and np.isclose(stopped["twa"], -30) and np.isclose(stopped["tws"], 12))
+    incomplete, evidence = calibrate_log([dict(s, hdg=None) for s in log])
+    check("missing heading skips tack learning", not evidence and not incomplete.speed.n)
+    check("true and apparent wind round-trip with leeway",
+          np.allclose(true_wind(*apparent_wind(-45, 12, 6, 5), 6, 5), (-45, 12)))
+    drifting = Calibration()
+    drifting.learn_speed([dict(s, leeway=5, cog=s["hdg"] + 5) for s in log])
+    check("known leeway is not learned as current", drifting.speed.current[0] < 1e-8)
+    second, _ = calibrate_log([dict(s, hdg=0, cog=0, sog=8) for s in log], cal)
+    check("next trip can have a different tide", abs(second.speed.current[0] - 2) < 0.05)
+    check("heel outside stability curve cannot teach a scale",
+          cal.learn_aero(40, 1400, 4, BoatParams()) is None and not cal.aero_scale.n)
+
+
+def test_sailing_equations() -> None:
+    print("\n[9e] independent reference cases and unseen voyage")
+    from occnet.sail.calibrate import Calibration, InstrumentErrors, calibrate_log, simulate_log, wrap180
+    from occnet.sail.flow import side_force_height
+
+    # Two opposing transverse loads, 200 N at 3 m and -50 N at 6 m.
+    run = {"total": {"heel": -150}, "side_loads": [{"side_n": 200, "height_m": 3},
+                                                   {"side_n": -50, "height_m": 6}]}
+    check("deck moment is 300 Nm even with a reversed local load", side_force_height(run) == 2)
+    run["side_loads"].pop()
+    check("incomplete loads cannot calibrate heel", side_force_height(run) is None)
+
+    # 3 forward and 4 transverse at the sensor. With 60° heel the horizontal
+    # wind has 8 transverse. Subtract 3 knots forward to get a pure beam wind.
+    raw = dict(awa=53.130102354156, aws=5, heel=60, stw=3, hdg=300)
+    cal = Calibration()
+    beam = cal.correct(raw, wind_frame="mast")
+    check("mast plane → horizontal wind → compass, across north",
+          np.allclose([beam["twa"], beam["tws"], beam["twd"]], [90, 8, 30])
+          and "tws" not in cal.correct(dict(raw, heel=None), wind_frame="mast"))
+    cal.twa_error["upwind"].update(2, 1)
+    mast = cal.correct(dict(raw, stw=1), wind_frame="mast")
+    flat = cal.correct(dict(raw, stw=1, awa=np.degrees(np.arctan2(8, 3)), aws=np.sqrt(73)))
+    x, y = flat["aws"] * np.exp(1j * np.radians(flat["awa"])), mast["aws"] * np.exp(1j * np.radians(mast["awa"]))
+    check("corrected mast wind is projected back exactly once",
+          np.allclose([x.real, 0.5 * x.imag, flat["twa"]], [y.real, y.imag, mast["twa"]]))
+
+    training = simulate_log(60, seed=0)
+    once, _ = calibrate_log(training)
+    fitted, _ = calibrate_log(training, passes=3)
+    check("re-fitting the same legs does not multiply evidence",
+          once.awa_offset.n == fitted.awa_offset.n > 0 and np.isclose(once.awa_offset.std, fitted.awa_offset.std)
+          and once.speed.n == fitted.speed.n)
+    holdout = simulate_log(60, seed=42, err=InstrumentErrors(current_kn=1.5, current_toward=170))
+    before = fitted.to_dict()
+    predictions = [fitted.correct(row) for row in holdout]
+    angle = np.sqrt(np.mean([wrap180(row["twa"] - row["true_twa"]) ** 2 for row in predictions]))
+    speed = np.sqrt(np.mean([(row["stw"] - row["true_bs"]) ** 2 for row in predictions]))
+    check("frozen calibration on a different tide", angle < 2 and speed < 0.1 and before == fitted.to_dict(),
+          f"TWA {angle:.2f}° RMS, STW {speed:.3f} kn RMS")
 
 
 def test_imageplane() -> None:
@@ -941,6 +1051,8 @@ def main() -> int:
     test_sail()
     test_jib()
     test_calibration()
+    test_instrument_faults()
+    test_sailing_equations()
     test_imageplane()
     test_loads()
     test_config()

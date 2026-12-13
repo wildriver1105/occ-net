@@ -58,15 +58,20 @@ function buildSail({ key, heights, sections }) {
  * 'mast'); a wind given horizontally (frame 'horizontal') loses its
  * athwartships part by cos(heel), as in trimmer's full-scale validation.
  */
-function windInput(w) {
-  const awa = w.awa_deg * RAD;
+function windInput(w, leeward) {
+  // The sail lattice already uses +z to windward. Reflect the signed
+  // starboard-positive wind and boat vectors into that same frame.
+  const mirror = leeward === 'starboard' ? -1 : 1;
+  const awa = mirror * w.awa_deg * RAD;
+  const leeway = mirror * (w.leeway_deg ?? 0) * RAD;
   const heel = w.heel_deg * RAD;
   const ax = -w.aws * Math.cos(awa);
   const az = -w.aws * Math.sin(awa) * (w.frame === 'mast' ? 1 : Math.cos(heel));
-  const boat = w.boat_speed_kt * KNOT;
-  const shear = Math.pow((w.reference_height_m + DECK) / 10, 0.12);
-  const TW = [(ax + boat) / shear, 0, az / shear];
-  const AW = [TW[0] - boat, 0, TW[2]];
+  const boatX = w.boat_speed_kt * KNOT * Math.cos(leeway);
+  const boatZ = w.boat_speed_kt * KNOT * Math.sin(leeway) * Math.cos(heel);
+  const shear = Math.pow(Math.max(w.reference_height_m + DECK, 0.5) / 10, 0.12);
+  const TW = [(ax + boatX) / shear, 0, (az + boatZ) / shear];
+  const AW = [TW[0] - boatX, 0, TW[2] - boatZ];
   return { AW, TW, AWS: Math.hypot(AW[0], AW[2]), AWA: Math.atan2(-AW[2], -AW[0]) };
 }
 
@@ -83,11 +88,21 @@ function solve(run, wind, options) {
     steps += 1;
   }
   const snap = flow.snapshot({ includeFlow: false });
+  // Same signed, span-integrated loads as snapshot(). CE is weighted by
+  // aerodynamic load magnitude, which need not follow the transverse force.
+  const sideLoads = [];
+  for (const slice of flow.slices ?? []) {
+    slice.sections.forEach((section, i) => {
+      const mean = slice.averages?.[i];
+      if (mean) sideLoads.push({ height_m: section.y - DECK, side_n: -mean.fz * section.loadSpan });
+    });
+  }
   return {
     name: run.name,
     steps,
     settled: Boolean(flow.settled),
     total: pick(snap.total),
+    side_loads: sideLoads,
     sails: snap.sails.map((s) => ({
       key: s.key,
       area: s.area,
@@ -117,7 +132,7 @@ process.stdin.on('data', (chunk) => { raw += chunk; });
 process.stdin.on('end', () => {
   const payload = JSON.parse(raw);
   const options = { slice_count: 8, grid_x: 72, cloth: false, max_steps: 1500, min_time: 2.5, ...payload.options };
-  const wind = windInput(payload.wind);
+  const wind = windInput(payload.wind, payload.leeward);
   const runs = payload.runs.map((run) => solve(run, wind, options));
   process.stdout.write(JSON.stringify({ wind: { AWS: wind.AWS, AWA_deg: wind.AWA / RAD }, runs }));
 });

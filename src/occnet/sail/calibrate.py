@@ -13,8 +13,9 @@ detector re-balances against the ground as it sweeps:
 What is calibrated, and from what:
 
 * **Boat speed** (log wheel factor ``k``) and **current**, from GPS. Over
-  ground the boat moves at ``k·STW`` along its heading plus the current:
-      SOG·(cos COG, sin COG) = k·STW·(cos HDG, sin HDG) + (c_N, c_E)
+  ground the boat moves at ``k·STW`` along its course through water plus current:
+      SOG·(cos COG, sin COG) = k·STW·(cos CTW, sin CTW) + (c_N, c_E)
+  CTW = HDG + leeway (positive to starboard). STW is the speed magnitude.
   linear in (k, c_N, c_E), solved by recursive least squares with
   forgetting (the current changes over the tide). Needs changes of heading.
 * **Wind angle sensor offset** (masthead unit not aligned with the
@@ -30,12 +31,12 @@ What is calibrated, and from what:
 * **Heel sensor offset** (IMU not mounted level). Heel is mirror-symmetric
   across tacks in the same wind, so offset = (heel_starboard + heel_port) / 2;
   or, at the dock, the reading itself.
-* **Aerodynamic scale** of the flow model (and so of the wind speed it was
-  given). In steady sailing the heeling moment equals the righting moment
+* **Aerodynamic scale** of the flow model. In steady sailing the heeling
+  moment equals the righting moment
   at the heel the IMU reads:
       k_aero = RM(heel) / (F_side · (z_CE + d_CLR))
-  forces scale with wind speed squared, so the wind read at the masthead is
-  effectively off by sqrt(k_aero).
+  This ratio also includes geometry, crew and model errors. It cannot
+  identify a wind sensor bias by itself.
 
 Conventions: angles in degrees, AWA/TWA signed + = wind from starboard,
 headings and directions true, clockwise from north; speeds in knots.
@@ -74,6 +75,9 @@ class Tracker:
         return self.n > 0
 
     def update(self, z: float, r: float, dt: float = 1.0) -> bool:
+        if not all(map(math.isfinite, (z, r, dt))) or r <= 0 or dt < 0:
+            self.rejected += 1
+            return False
         self.P += self.q * dt
         v, S = z - self.x, self.P + r
         # Gate only once the estimate means something: the first evidence is taken.
@@ -92,21 +96,56 @@ class SpeedCurrent:
     """Log wheel factor and current by recursive least squares with forgetting."""
 
     theta: list[float] = field(default_factory=lambda: [1.0, 0.0, 0.0])  # k, current N, current E (kn)
-    P: list[list[float]] = field(default_factory=lambda: (np.diag([1.0, 4.0, 4.0])).tolist())
-    lam: float = 0.9995  # forgetting per sample: the current is ~30 min memory at 1 Hz
+    P: list[list[float]] = field(default_factory=lambda: np.diag([0.2 ** 2, 4.0, 4.0]).tolist())
+    lam: float = 0.9995  # forgetting per second
     n: int = 0
+    rejected: int = 0
+    first_course: float | None = None
+    varied_course: bool = False
 
-    def update(self, stw: float, hdg_deg: float, sog: float, cog_deg: float, r: float = 0.04) -> None:
-        th, P = np.array(self.theta), np.array(self.P)
-        h, c = math.radians(hdg_deg), math.radians(cog_deg)
-        for phi, y in (([stw * math.cos(h), 1.0, 0.0], sog * math.cos(c)),
-                       ([stw * math.sin(h), 0.0, 1.0], sog * math.sin(c))):
-            phi = np.array(phi)
-            g = P @ phi / (self.lam * r + phi @ P @ phi)
-            th = th + g * (y - phi @ th)
-            P = (P - np.outer(g, phi @ P)) / self.lam
+    def update(self, stw: float, hdg_deg: float, sog: float, cog_deg: float, r: float = 0.04,
+               *, leeway_deg: float = 0.0, dt: float = 1.0, new_session: bool = False) -> bool:
+        """Gate the whole GPS vector before changing either axis or the scale."""
+        if (not all(map(math.isfinite, (stw, hdg_deg, sog, cog_deg, r, leeway_deg, dt)))
+                or stw <= 0 or sog < 0 or r <= 0 or dt <= 0 or abs(leeway_deg) >= 90):
+            self.rejected += 1
+            return False
+        th, P = np.array(self.theta, float), np.array(self.P, float)
+        if new_session and self.n:
+            # The wheel calibration travels with the boat, the tide does not.
+            th[1:] = 0
+            P = np.diag([P[0, 0], 4.0, 4.0])
+        # Avoid exponential growth of the unobservable wheel variance on a
+        # long straight leg. Resume forgetting once the scale is observable.
+        if self.varied_course and not new_session and P[0, 0] < 0.2 ** 2:
+            P /= self.lam ** min(dt, 3600.0)
+        course = hdg_deg + leeway_deg
+        h, c = math.radians(course), math.radians(cog_deg)
+        H = np.array([[stw * math.cos(h), 1, 0], [stw * math.sin(h), 0, 1]])
+        residual = sog * np.array([math.cos(c), math.sin(c)]) - H @ th
+        S = H @ P @ H.T + r * np.eye(2)
+        if residual @ np.linalg.solve(S, residual) > 16.0:
+            self.rejected += 1
+            return False
+        K = np.linalg.solve(S, H @ P).T
+        # On one leg, a wheel error and along-track current are confounded.
+        # Keep the scale fixed (with its uncertainty) until a distinct course
+        # supplies a baseline. Sensor jitter alone must not teach a scale.
+        first = course if new_session or self.first_course is None else self.first_course
+        varied = (self.varied_course and not new_session) or abs(wrap180(course - first)) >= 30
+        if not varied:
+            K[0] = 0
+        th += K @ residual
+        if th[0] <= 0:
+            self.rejected += 1
+            return False
+        # Joseph form keeps the covariance positive semidefinite on long logs.
+        A = np.eye(3) - K @ H
+        P = A @ P @ A.T + r * K @ K.T
         self.theta, self.P = th.tolist(), P.tolist()
+        self.first_course, self.varied_course = first, varied
         self.n += 1
+        return True
 
     @property
     def k(self) -> float:
@@ -125,21 +164,40 @@ class SpeedCurrent:
 
 # ---------------------------------------------------------- wind triangle
 
-def true_wind(awa: float, aws: float, bs: float) -> tuple[float, float]:
+def true_wind(awa: float, aws: float, bs: float, leeway: float = 0.0) -> tuple[float, float]:
     """(TWA, TWS) from apparent wind and boat speed through the water."""
     a = math.radians(awa)
-    tx, ty = aws * math.cos(a) - bs, aws * math.sin(a)  # direction the wind comes from, boat axes
+    b = math.radians(leeway)
+    tx, ty = aws * math.cos(a) - bs * math.cos(b), aws * math.sin(a) - bs * math.sin(b)
     return math.degrees(math.atan2(ty, tx)), math.hypot(tx, ty)
 
 
-def apparent_wind(twa: float, tws: float, bs: float) -> tuple[float, float]:
+def apparent_wind(twa: float, tws: float, bs: float, leeway: float = 0.0) -> tuple[float, float]:
     t = math.radians(twa)
-    ax, ay = tws * math.cos(t) + bs, tws * math.sin(t)
+    b = math.radians(leeway)
+    ax, ay = tws * math.cos(t) + bs * math.cos(b), tws * math.sin(t) + bs * math.sin(b)
     return math.degrees(math.atan2(ay, ax)), math.hypot(ax, ay)
+
+
+def _scale_crosswind(angle: float, speed: float, factor: float) -> tuple[float, float]:
+    """Project only the transverse component between horizontal and mast planes."""
+    a = math.radians(angle)
+    x, y = speed * math.cos(a), speed * math.sin(a) * factor
+    return math.degrees(math.atan2(y, x)), math.hypot(x, y)
 
 
 def wrap180(a: float) -> float:
     return (a + 180.0) % 360.0 - 180.0
+
+
+def valid_field(key: str, value: float | None) -> bool:
+    if value is None or not math.isfinite(value):
+        return False
+    if key in ("aws", "stw", "sog"):
+        return value >= 0
+    if key == "leeway":
+        return abs(value) < 90
+    return True
 
 
 def circ_mean(deg) -> float:
@@ -171,42 +229,80 @@ class Calibration:
 
     # -- applying it
 
-    def correct(self, s: dict) -> dict:
-        """Corrected copy of one instrument sample (keys as in :data:`LOG_FIELDS`)."""
-        out = dict(s)
-        if s.get("heel") is not None:
-            out["heel"] = s["heel"] - self.heel_offset.x
-        if s.get("stw") is not None and self.speed.n:
-            out["stw"] = s["stw"] * self.speed.k
-        if s.get("awa") is None or s.get("aws") is None:
+    def correct(self, s: dict, *, wind_frame: str = "horizontal") -> dict:
+        """Keep apparent wind in its input plane. Derive horizontal water-relative true wind."""
+        if wind_frame not in ("horizontal", "mast"):
+            raise ValueError("wind frame must be horizontal or mast")
+        out = {k: None if k in LOG_FIELDS and not valid_field(k, v) else v for k, v in s.items()}
+        for key in ("twa", "tws", "twd"):
+            out.pop(key, None)
+        if out.get("heel") is not None:
+            out["heel"] -= self.heel_offset.x
+        if out.get("stw") is not None and self.speed.n:
+            out["stw"] *= self.speed.k
+        if out.get("awa") is None:
             return out
-        awa = wrap180(s["awa"] - self.awa_offset.x)
-        bs = out.get("stw") or 0.0
-        twa, tws = true_wind(awa, s["aws"], bs)
+        awa = out["awa"] = wrap180(out["awa"] - self.awa_offset.x)
+        bs = out.get("stw")
+        if bs is None or not out.get("aws"):
+            return out
+        leeway = out.get("leeway") or 0.0
+        aws = out["aws"]
+        projection = 1.0
+        if wind_frame == "mast":
+            # Assume horizontal airflow and pure heel, with no masthead motion.
+            # Without reliable heel the inverse projection is unavailable.
+            if out.get("heel") is None or abs(out["heel"]) >= 90:
+                return out
+            projection = math.cos(math.radians(out["heel"]))
+            awa, aws = _scale_crosswind(awa, aws, 1 / projection)
+        twa, tws = true_wind(awa, aws, bs, leeway)
+        if tws < 1e-8:
+            out["tws"] = 0.0
+            return out
         pos = point_of_sail(twa)
         if pos and self.twa_error[pos].known:
-            twa = math.copysign(max(abs(twa) - self.twa_error[pos].x, 0.0), twa)
-            awa, aws = apparent_wind(twa, tws, bs)
-            out["aws"] = aws
-        out.update(awa=awa, twa=twa, tws=tws)
-        if s.get("hdg") is not None:
-            out["twd"] = (s["hdg"] + twa) % 360
+            twa = math.copysign(min(180.0, max(abs(twa) - self.twa_error[pos].x, 0.0)), twa)
+            awa, aws = apparent_wind(twa, tws, bs, leeway)
+            out["awa"], out["aws"] = _scale_crosswind(awa, aws, projection)
+        out.update(twa=twa, tws=tws)
+        if out.get("hdg") is not None:
+            out["twd"] = (out["hdg"] + twa) % 360
         return out
 
     # -- learning it
 
-    def learn_speed(self, samples: list[dict]) -> None:
+    def learn_speed(self, samples: list[dict], *, new_session: bool = False) -> list[dict]:
+        """Return checked copies. A failed joint check cannot isolate the faulty sensor."""
+        last_t = None
+        checked = []
         for s in samples:
-            if all(s.get(k) is not None for k in ("stw", "hdg", "sog", "cog")) and s["stw"] > 1.0:
-                self.speed.update(s["stw"], s["hdg"], s["sog"], s["cog"])
+            row = dict(s, speed_fix_ok=None)
+            checked.append(row)
+            if not all(valid_field(k, s.get(k)) for k in ("stw", "hdg", "sog", "cog")) or s["stw"] <= 1:
+                continue
+            t = s.get("t")
+            if "t" in s and not valid_field("t", t):
+                continue
+            dt = t - last_t if t is not None and last_t is not None else 1.0
+            ok = self.speed.update(s["stw"], s["hdg"], s["sog"], s["cog"], leeway_deg=s.get("leeway") or 0.0,
+                                   dt=dt, new_session=new_session)
+            row["speed_fix_ok"] = int(ok)
+            if ok:
+                last_t = t
+                new_session = False
+            else:
+                row.update(stw=None, hdg=None, sog=None, cog=None)
+        return checked
 
-    def learn_legs(self, legs: list[list[dict]]) -> list[dict]:
+    def learn_legs(self, legs: list[list[dict]], *, wind_frame: str = "horizontal",
+                   reference: Calibration | None = None) -> list[dict]:
         """Evidence from each pair of consecutive legs on opposite tacks, same point of sail."""
         evidence = []
+        ref = reference or self
         for la, lb in zip(legs, legs[1:]):
-            # Each residual must be measured with the calibration as it stands now,
-            # since it is added to that calibration: stale residuals feed back.
-            a, b = leg_stats([self.correct(s) for s in la]), leg_stats([self.correct(s) for s in lb])
+            # Each residual must be added to the same estimate used to compute it.
+            a, b = (leg_stats([ref.correct(s, wind_frame=wind_frame) for s in leg]) for leg in (la, lb))
             if a is None or b is None or a["pos"] != b["pos"] or a["tack"] == b["tack"]:
                 continue
             stb, port = (a, b) if a["tack"] > 0 else (b, a)
@@ -215,30 +311,35 @@ class Calibration:
             # Residuals against the calibration already applied: z = current + residual.
             if a["pos"] == "upwind":
                 res = (stb["awa"] + port["awa"]) / 2
-                e["awa_offset"] = self.awa_offset.x + res
+                e["awa_offset"] = ref.awa_offset.x + res
                 self.awa_offset.update(e["awa_offset"], r=1.0 + 0.05 * dt, dt=dt)
             res = wrap180(stb["twd"] - port["twd"]) / 2
             tr = self.twa_error[a["pos"]]
-            e["twa_error"] = tr.x + res
+            e["twa_error"] = ref.twa_error[a["pos"]].x + res
             tr.update(e["twa_error"], r=4.0 + 0.5 * dt, dt=dt)  # wind shifts between legs: large r
             if stb.get("heel") is not None and port.get("heel") is not None and abs(stb["tws"] - port["tws"]) < 2:
-                e["heel_offset"] = self.heel_offset.x + (stb["heel"] + port["heel"]) / 2
+                e["heel_offset"] = ref.heel_offset.x + (stb["heel"] + port["heel"]) / 2
                 self.heel_offset.update(e["heel_offset"], r=0.5, dt=dt)
             evidence.append(e)
         return evidence
 
     def learn_heel_at_rest(self, heels: list[float]) -> None:
         """At the dock with no wind, the IMU should read zero heel."""
-        if heels:
-            self.heel_offset.update(float(np.mean(heels)), r=0.05)
+        finite = [h for h in heels if math.isfinite(h)]
+        if finite:
+            self.heel_offset.update(float(np.median(finite)), r=0.05)
 
     def learn_aero(self, heel_deg: float, side_force_n: float, ce_height_m: float, boat: "BoatParams") -> float | None:
         """One steady-state sample of heel against the flow model's side force."""
-        if side_force_n <= 0 or abs(heel_deg) < 2:
+        if (not all(map(math.isfinite, (side_force_n, heel_deg, ce_height_m)))
+                or side_force_n <= 0 or ce_height_m <= 0 or not 2 <= abs(heel_deg) <= boat.rm_table[-1][0]):
             return None
-        k = boat.righting_moment(abs(heel_deg)) / (side_force_n * (ce_height_m + boat.clr_depth_m))
-        self.aero_scale.update(math.log(k), r=0.05 ** 2 + (0.5 / max(abs(heel_deg), 1)) ** 2)
-        return k
+        moment = side_force_n * (ce_height_m + boat.clr_depth_m)
+        rm = boat.righting_moment(abs(heel_deg))
+        if not (moment > 0 and rm > 0):
+            return None
+        k = rm / moment
+        return k if self.aero_scale.update(math.log(k), r=0.05 ** 2 + (0.5 / abs(heel_deg)) ** 2) else None
 
     @property
     def k_aero(self) -> float:
@@ -271,7 +372,7 @@ class Calibration:
 
     def save(self, path: str | Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(self.to_dict(), indent=1))
+        Path(path).write_text(json.dumps(self.to_dict(), indent=1, allow_nan=False))
 
     def summary(self) -> dict:
         cs, cd = self.speed.current
@@ -306,7 +407,8 @@ class BoatParams:
 def leg_stats(leg: list[dict], settle_s: float = 30.0) -> dict | None:
     """Means over the steady part of one leg (after it has settled from the tack)."""
     t0 = leg[0]["t"]
-    steady = [s for s in leg if s["t"] - t0 >= settle_s and s.get("twa") is not None]
+    steady = [s for s in leg if s["t"] - t0 >= settle_s and s.get("twa") is not None
+              and s.get("twd") is not None]
     if len(steady) < 20:
         return None
     twa = circ_mean([s["twa"] for s in steady])
@@ -325,9 +427,11 @@ def split_legs(samples: list[dict], min_s: float = 90.0) -> list[list[dict]]:
     """Runs of samples on one tack (sign of AWA), at least ``min_s`` long."""
     legs, cur = [], []
     for s in samples:
-        if s.get("awa") is None:
+        if not valid_field("awa", s.get("awa")) or not valid_field("t", s.get("t")):
             continue
-        if cur and (s["awa"] > 0) != (cur[-1]["awa"] > 0):
+        if cur and s["t"] <= cur[-1]["t"]:
+            continue
+        if cur and (wrap180(s["awa"]) > 0) != (wrap180(cur[-1]["awa"]) > 0):
             legs.append(cur)
             cur = []
         cur.append(s)
@@ -336,20 +440,31 @@ def split_legs(samples: list[dict], min_s: float = 90.0) -> list[list[dict]]:
     return [leg for leg in legs if leg[-1]["t"] - leg[0]["t"] >= min_s]
 
 
-def calibrate_log(samples: list[dict], cal: Calibration | None = None, passes: int = 1) -> tuple[Calibration, list]:
-    """Learn from a whole log. Two passes: the second sees the legs with the first's corrections."""
+def calibrate_log(samples: list[dict], cal: Calibration | None = None, passes: int = 1,
+                  *, corrected: list[dict] | None = None, wind_frame: str = "horizontal") -> tuple[Calibration, list]:
+    """Learn from one voyage. Optionally collect checked, corrected rows for export."""
     cal = cal or Calibration()
-    cal.learn_speed(samples)
-    legs = split_legs(samples)
+    if wind_frame not in ("horizontal", "mast"):
+        raise ValueError("wind frame must be horizontal or mast")
+    checked = cal.learn_speed(samples, new_session=True)
+    legs = split_legs([s for s in checked if s["speed_fix_ok"] != 0])
     evidence = []
-    for _ in range(passes):
-        evidence = cal.learn_legs(legs)
+    prior = cal.to_dict() if passes > 1 else None
+    for i in range(passes):
+        # Re-linearise against the latest estimate, but use the same prior:
+        # repeating a solve adds no independent observations.
+        estimate = Calibration.from_dict(prior) if i else cal
+        evidence = estimate.learn_legs(legs, wind_frame=wind_frame, reference=cal)
+        if i:
+            cal.awa_offset, cal.twa_error, cal.heel_offset = estimate.awa_offset, estimate.twa_error, estimate.heel_offset
+    if corrected is not None:
+        corrected.extend(cal.correct(s, wind_frame=wind_frame) for s in checked)
     return cal, evidence
 
 
 # ------------------------------------------------------------------- logs
 
-LOG_FIELDS = ("t", "awa", "aws", "stw", "hdg", "sog", "cog", "heel")
+LOG_FIELDS = ("t", "awa", "aws", "stw", "hdg", "sog", "cog", "heel", "leeway")
 
 
 def read_log(path: str | Path) -> list[dict]:
@@ -357,7 +472,12 @@ def read_log(path: str | Path) -> list[dict]:
     out = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
-            out.append({k: (float(row[k]) if row.get(k) not in (None, "") else None) for k in LOG_FIELDS})
+            sample = {}
+            for k in LOG_FIELDS:
+                raw = (row.get(k) or "").strip()
+                v = float(raw) if raw else None
+                sample[k] = v if valid_field(k, v) else None
+            out.append(sample)
     return out
 
 

@@ -180,8 +180,8 @@ def _flow_report(out: dict) -> None:
     if "main" in runs and "jib" in runs and "both" in runs:
         alone = runs["main"]["total"]["drive"] + runs["jib"]["total"]["drive"]
         both = runs["both"]["total"]["drive"]
-        console.print(f"together the sails drive {both:.0f} N; each alone {alone:.0f} N in sum "
-                      f"({100 * (both / alone - 1):+.0f}% from flying them together)")
+        change = f" ({100 * (both / alone - 1):+.0f}% from flying them together)" if abs(alone) > 1e-9 else ""
+        console.print(f"together the sails drive {both:.0f} N; each alone {alone:.0f} N in sum{change}")
     for name, d in ia.items():
         st = Table(title=f"{name}: flow at each height, with the other sail (alone)")
         for col in ("height m", "AoA to onset °", "lift coeff.", "lift change", "separated", "note"):
@@ -298,18 +298,19 @@ def demo(
     console.print(f"annotated images, sections_*.json -> {out}/")
     if flow:
         rec = extras["sections"]["color"]
-        console.print("flow solver on the stereo/color sections (AWA 30°, AWS 7 m/s, heel 15°, 5.5 kt) ...")
-        _flow_report(run_flow(rec, Wind(30.0, 7.0, 15.0, 5.5), trimmer))
+        console.print("flow solver on the stereo/color sections (AWA -30°, AWS 7 m/s, heel 15°, 5.5 kt) ...")
+        _flow_report(run_flow(rec, Wind(-30.0, 7.0, 15.0, 5.5), trimmer))
 
 
 @sail_app.command()
 def flow(
     sections: list[Path] = typer.Argument(..., help="Section files from measure/stereo --sections "
                                                      "(one per sail, or one with both)"),
-    awa: float = typer.Option(..., "--awa", help="Apparent wind angle, degrees off the bow"),
+    awa: float = typer.Option(..., "--awa", help="Apparent wind from starboard positive, port negative (or 0..360)"),
     aws: float = typer.Option(..., "--aws", help="Apparent wind speed, m/s"),
-    heel: float = typer.Option(0.0, "--heel", help="Heel, degrees"),
-    boat_speed: float = typer.Option(0.0, "--boat-speed", help="Boat speed through the water, knots"),
+    heel: Optional[float] = typer.Option(None, "--heel", help="Heel, degrees"),
+    boat_speed: Optional[float] = typer.Option(None, "--boat-speed", help="Speed through water, knots"),
+    leeway: float = typer.Option(0.0, "--leeway", help="Course through water minus heading, positive to starboard (°)"),
     wind_height: Optional[float] = typer.Option(
         None, "--wind-height", help="Height of the wind instrument above the deck, m (masthead: the mast "
                                     "height). Default: the sails' centre of area"),
@@ -332,38 +333,48 @@ def flow(
     what flying them together does (the slot), at each height.
     """
     import json
-    import math
-
-    from .calibrate import Calibration
+    from .calibrate import Calibration, wrap180
     from .config import SailConfig
-    from .flow import Wind, load_sections, run_flow
+    from .flow import Wind, load_sections, run_flow, side_force_height
 
     KN = 0.514444
+    if wind_frame not in ("horizontal", "mast"):
+        raise typer.BadParameter("wind frame must be horizontal or mast")
+    awa = wrap180(awa)
+    if boat_speed is None:
+        console.print("[yellow]STW missing: assuming stationary for shear only. No wind triangle or heel learning.[/yellow]")
     cal = Calibration.load(calibration) if calibration else None
     if cal is not None:
-        c = cal.correct({"awa": awa, "aws": aws / KN, "stw": boat_speed, "heel": heel})
-        console.print(f"calibrated: AWA {awa:.1f} -> {c['awa']:.1f}°, AWS {aws:.2f} -> {c['aws'] * KN:.2f} m/s, "
-                      f"heel {heel:.1f} -> {c['heel']:.1f}°, boat {boat_speed:.2f} -> {c['stw']:.2f} kt")
+        c = cal.correct({"awa": awa, "aws": aws / KN, "stw": boat_speed, "heel": heel, "leeway": leeway},
+                        wind_frame=wind_frame)
+        if (any(c[k] is None for k in ("awa", "aws", "leeway")) or (heel is not None and c["heel"] is None)
+                or (boat_speed is not None and c["stw"] is None)):
+            raise typer.BadParameter("invalid wind, heel, leeway or speed")
+        console.print(f"calibrated: AWA {awa:.1f} -> {c['awa']:.1f}°, AWS {aws:.2f} -> {c['aws'] * KN:.2f} m/s")
         awa, aws, heel, boat_speed = c["awa"], c["aws"] * KN, c["heel"], c["stw"]
     rec = load_sections(sections)
     try:
-        out = run_flow(rec, Wind(awa, aws, heel, boat_speed, wind_height, wind_frame), trimmer)
-    except (FileNotFoundError, RuntimeError) as e:
+        out = run_flow(rec, Wind(awa, aws, heel or 0.0, boat_speed or 0.0, wind_height, wind_frame, leeway), trimmer)
+    except (FileNotFoundError, RuntimeError, ValueError) as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
     _flow_report(out)
+    wrong_side = 0 < abs(awa) < 180 and (awa > 0) == (out["leeward"] == "starboard")
+    if wrong_side:
+        console.print("[yellow]Wind and sails on the same side: check the AWA sign and camera frame.[/yellow]")
     if learn_heel:
         boat = SailConfig.load(config).boat
-        both = out["runs"][0]["total"]
-        side, ce = abs(both["heel"]), both.get("ce_height_m") or out["input_wind"]["reference_height_m"]
-        model_m = side * (ce + boat.clr_depth_m)
-        rm = boat.righting_moment(abs(heel))
-        k = rm / model_m if model_m > 0 else float("nan")
-        console.print(f"heel balance: model heeling moment {model_m:.0f} N·m (side force {side:.0f} N, CE "
-                      f"{ce:.2f} m above deck + {boat.clr_depth_m:.2f} m to the keel's centre), righting moment at "
-                      f"{abs(heel):.1f}° {rm:.0f} N·m -> scale {k:.2f} (wind effectively x{math.sqrt(k):.2f})")
-        if cal is not None and calibration is not None:
-            cal.learn_aero(heel, side, ce, boat)
+        run = out["runs"][0]
+        side, ce = -run["total"]["heel"], side_force_height(run)
+        k = None
+        if (run["settled"] and not wrong_side and ce is not None and boat_speed is not None
+                and heel is not None and aws > 0):
+            k = (cal or Calibration()).learn_aero(heel, side, ce, boat)
+        if k is None:
+            console.print("[yellow]Heel sample skipped: check convergence, tack, inputs and stability range.[/yellow]")
+        else:
+            console.print(f"heel balance: side force {side:.0f} N, side-force height {ce:.2f} m, moment scale {k:.2f}")
+        if k is not None and cal is not None and calibration is not None:
             cal.save(calibration)
             console.print(f"aero scale now {cal.k_aero:.2f} ± {cal.k_aero * cal.aero_scale.std:.2f} "
                           f"from {cal.aero_scale.n} samples -> {calibration}")
@@ -375,12 +386,13 @@ def flow(
 
 @sail_app.command()
 def calibrate(
-    log: Path = typer.Argument(..., help="Instrument log CSV: t, awa, aws, stw, hdg, sog, cog, heel "
+    log: Path = typer.Argument(..., help="Instrument log CSV: t, awa, aws, stw, hdg, sog, cog, heel, optional leeway "
                                          "(seconds, degrees true, knots; blanks allowed)"),
     calibration: Path = typer.Option(Path("data/calib/instruments.json"), "--calibration",
                                      help="Calibration to continue from and save to"),
     corrected: Optional[Path] = typer.Option(None, "--corrected", help="Write the log with corrections applied"),
     at_rest: bool = typer.Option(False, "--at-rest", help="The log is at the dock in no wind: zero the heel"),
+    wind_frame: str = typer.Option("horizontal", "--wind-frame", help="Apparent wind plane: horizontal or mast"),
 ) -> None:
     """Learn instrument corrections from a sailing log, adding to what is already known.
 
@@ -388,16 +400,22 @@ def calibrate(
     heel offset, from legs on opposite tacks. Run it after every sail: each
     log narrows the estimates (the ± column).
     """
-    from .calibrate import Calibration, calibrate_log, read_log, write_log
+    from .calibrate import LOG_FIELDS, Calibration, calibrate_log, read_log, write_log
 
+    if wind_frame not in ("horizontal", "mast"):
+        raise typer.BadParameter("wind frame must be horizontal or mast")
     samples = read_log(log)
     cal = Calibration.load(calibration)
     before = cal.summary()
+    rejected = cal.speed.rejected
+    rows = [] if corrected else None
     if at_rest:
         cal.learn_heel_at_rest([s["heel"] for s in samples if s.get("heel") is not None])
         evidence = []
+        if corrected:
+            rows = [cal.correct(s, wind_frame=wind_frame) for s in samples]
     else:
-        cal, evidence = calibrate_log(samples, cal)
+        cal, evidence = calibrate_log(samples, cal, corrected=rows, wind_frame=wind_frame)
     cal.save(calibration)
     t = Table(title=f"{log.name}: {len(samples)} samples, {len(evidence)} tack pairs -> {calibration}")
     for col in ("correction", "value", "±", "evidence", "before"):
@@ -410,12 +428,15 @@ def calibrate(
         b = before[k]
         t.add_row(label, f"{v:.3f}", "" if n == 0 else f"{sd:.3f}", str(n), "" if b[2] == 0 else f"{b[0]:.3f}")
     cs, cd = cal.summary()["current_kn_toward_deg"]
-    t.caption = (f"current {cs:.2f} kn toward {cd:.0f}° (latest). Corrected: AWA -= offset; |TWA| -= wide; "
+    current = f"{cs:.2f} kn toward {cd:.0f}°" if cal.speed.n > before["stw_factor"][2] else "no new estimate"
+    if cal.speed.n > before["stw_factor"][2] and not cal.speed.varied_course:
+        current += " (provisional, wheel factor held pending a 30° course change)"
+    t.caption = (f"current {current}, rejected speed fixes {cal.speed.rejected - rejected}. "
+                 "Corrected: AWA -= offset; |TWA| -= wide; "
                  "heel -= offset; STW *= factor")
     console.print(t)
-    if corrected:
-        write_log(corrected, [cal.correct(s) for s in samples],
-                  ("t", "awa", "aws", "stw", "hdg", "sog", "cog", "heel", "twa", "tws", "twd"))
+    if corrected and rows is not None:
+        write_log(corrected, rows, (*LOG_FIELDS, "twa", "tws", "twd", "speed_fix_ok"))
         console.print(f"corrected log -> {corrected}")
 
 
@@ -654,7 +675,9 @@ def image(
     for i in range(k):
         vals = [s[i] for s in results.values() if len(s) == k]
         if vals:
-            med = lambda a: f"{np.median([getattr(v, a) for v in vals]):.1f}"
+            def med(a):
+                return f"{np.median([getattr(v, a) for v in vals]):.1f}"
+
             t.add_row(str(i + 1), med("depth_pct"), med("draft_pct"), med("draft_x_pct"), med("twist_deg"),
                       med("entry_deg"), med("exit_deg"))
     console.print(t)

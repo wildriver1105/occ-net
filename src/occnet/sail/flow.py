@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .calibrate import wrap180
+
 CHORD_POINTS = 17
 MIN_CHORD_M = 0.05
 SAIL_KEYS = {"main": "main", "jib": "genoa"}  # solver names: an overlapping headsail is a genoa
@@ -164,7 +166,7 @@ def sail_area(stations: list[Section2D]) -> float:
 
 @dataclass
 class Wind:
-    awa_deg: float  # apparent wind angle off the bow
+    awa_deg: float  # wind from starboard positive, signed or 0..360
     aws: float  # apparent wind speed, m/s, at reference_height_m above the deck
     heel_deg: float = 0.0
     boat_speed_kt: float = 0.0
@@ -174,11 +176,19 @@ class Wind:
     # "horizontal": AWA/AWS in the horizontal plane (corrected instrument output);
     # "mast": as a masthead unit reads them, in the plane normal to the mast.
     frame: str = "horizontal"
+    leeway_deg: float = 0.0  # course through water minus heading, starboard positive
 
     def to_dict(self, default_height: float) -> dict:
         h = self.reference_height_m if self.reference_height_m is not None else default_height
-        return {"awa_deg": self.awa_deg, "aws": self.aws, "heel_deg": self.heel_deg,
-                "boat_speed_kt": self.boat_speed_kt, "reference_height_m": h, "frame": self.frame}
+        if self.frame not in ("horizontal", "mast"):
+            raise ValueError("wind frame must be horizontal or mast")
+        if not np.isfinite([self.awa_deg, self.aws, self.heel_deg, self.boat_speed_kt, h, self.leeway_deg]).all():
+            raise ValueError("wind and boat inputs must be finite")
+        if self.aws < 0 or self.boat_speed_kt < 0 or h < 0 or abs(self.leeway_deg) >= 90:
+            raise ValueError("invalid speed, wind height or leeway")
+        return {"awa_deg": wrap180(self.awa_deg), "aws": self.aws, "heel_deg": self.heel_deg,
+                "boat_speed_kt": self.boat_speed_kt, "reference_height_m": h, "frame": self.frame,
+                "leeway_deg": self.leeway_deg}
 
 
 # ----------------------------------------------------------------- solver
@@ -213,7 +223,9 @@ def flow_input(record: dict, wind: Wind, runs: list[str] | None = None, cloth: b
         a = sail_area(st)
         z = np.array([s.z for s in st])
         c = np.array([s.chord for s in st])
-        zc = np.sum(0.5 * (c[1:] * z[1:] + c[:-1] * z[:-1]) * np.diff(z)) / max(a, 1e-9)
+        # Integrate z * chord(z) exactly for linearly tapered panels.
+        zc = np.sum(((2 * z[:-1] + z[1:]) * c[:-1] + (z[:-1] + 2 * z[1:]) * c[1:])
+                    * np.diff(z)) / (6 * max(a, 1e-9))
         areas += a
         moments += a * (zc - deck)
     if runs is None:
@@ -245,6 +257,24 @@ def run_flow(record: dict, wind: Wind, trimmer: str | Path | None = None, runs: 
     out = json.loads(proc.stdout)
     out.update(leeward=payload["leeward"], area_m2=payload["area_m2"], input_wind=payload["wind"])
     return out
+
+
+def side_force_height(run: dict) -> float | None:
+    """Signed first moment above deck / leeward force, for heel balance only.
+
+    A negative local load contributes a restoring moment. Check the integral
+    against the solver total so a partial slice export cannot teach a scale.
+    """
+    loads = run.get("side_loads")
+    side = -run["total"]["heel"]
+    if not loads or side <= 0 or not np.isfinite(side):
+        return None
+    if any(row.get(k) is None for row in loads for k in ("side_n", "height_m")):
+        return None
+    if not np.isclose(sum(r["side_n"] for r in loads), side, rtol=1e-7, atol=1e-6):
+        return None
+    height = sum(r["height_m"] * r["side_n"] for r in loads) / side
+    return height if np.isfinite(height) and height > 0 else None
 
 
 # ------------------------------------------------------------ interaction

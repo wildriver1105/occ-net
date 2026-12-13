@@ -256,6 +256,8 @@ uv run occnet export --kind points --out out/scene_points.ply
 
 ## Sail shape — `occnet sail`
 
+[AI 트리머 설계와 실선 시험 계획](docs/ai-trimmer-design.ko.md) ([Word](docs/ai-trimmer-design.ko.docx))
+
 Measures the flying shape of a mainsail and a jib from their **draft stripes**,
 the way racing programmes do (the VSPARS approach): find each stripe in the image, place it in
 3D, and report per stripe the numbers a sailmaker uses.
@@ -587,7 +589,7 @@ runs.
 ```bash
 uv run occnet sail measure main.mp4 --sections out/main.json
 uv run occnet sail measure jib.mp4 --view jib --sections out/jib.json
-uv run occnet sail flow out/main.json out/jib.json --awa 30 --aws 7 --heel 15 --boat-speed 5.5
+uv run occnet sail flow out/main.json out/jib.json --awa -30 --aws 7 --heel 15 --boat-speed 5.5
 uv run occnet sail demo --jib-sag 0.12 --flow                # the synthetic pair, end to end
 ```
 
@@ -602,7 +604,7 @@ alone. For each height slice it gives:
 The angle of attack is measured against the wind at that height, less the
 lifting-line downwash of both sails. The other sail's local up- or downwash is
 solved inside the slice, so it shows in the lift coefficient. On the synthetic
-pair (AWA 30°, AWS 7 m/s, heel 15°), the jib makes 46% more lift with the main
+pair (AWA −30°, AWS 7 m/s, heel 15°), the jib makes 46% more lift with the main
 behind it. The main makes 5% less lift and about 30% less drive, and together
 the two sails drive 5% more than the sum of each alone. Solving from the
 measured sections rather than the true ones changes the forces by under 6%. That holds for two cameras
@@ -629,6 +631,15 @@ repo. The three runs take a few seconds.
 
 ### Instrument calibration — `occnet sail calibrate`
 
+**Angle convention for sea trials.** Give `--awa` the direction the apparent
+wind comes from. Use +30° for wind from starboard and −30° (or 330°) for
+wind from port. Older calls using a positive magnitude on both tacks need
+the correct sign. The demo has its sails to starboard and uses −30°.
+The solver reflects both sails and wind into one frame. The JSON field
+`input_wind.awa_deg` retains the signed boat angle. CLI wind speed is in m/s,
+while the instrument CSV uses knots. Optional `--leeway` is positive for
+motion to starboard. Give the magnitude of speed through water.
+
 The flow solver is only as good as the wind, heel and speed it is given, and
 boat instruments are rarely right out of the box. The masthead unit sits a few
 degrees off the centreline. The sails' upwash makes the apparent wind read
@@ -636,31 +647,66 @@ wide upwind. The log wheel under-reads, and the IMU is not mounted level.
 Each of these can be checked against the boat's own data. Each new piece of
 evidence updates a running estimate, the way a metal detector re-balances
 against the ground as it sweeps: drift allowed between updates, evidence
-weighed by its noise, outliers (a wind shift, a wave) rejected beyond 3σ. The
-estimate is saved and picked up again, so every sail narrows it.
+weighed by its noise. Scalar corrections use a 3σ gate after two observations.
+The speed estimator checks the two velocity components together.
 
 | Correction | Evidence | Formula |
 |---|---|---|
-| log wheel factor `k`, current | GPS course and speed against heading and log speed | SOG·(cos COG, sin COG) = k·STW·(cos HDG, sin HDG) + current, recursive least squares (forgetting: the tide turns) |
+| log wheel factor `k`, current | GPS course and speed against heading and log speed | SOG·(cos COG, sin COG) = k·STW·(cos CTW, sin CTW) + current, CTW = HDG + leeway |
 | wind angle offset | legs close-hauled on both tacks sail the same true angle | offset = (AWA_stbd + AWA_port) / 2 |
 | wind angle wide (upwash), upwind and downwind apart | true wind direction doesn't change because the boat tacked | e = (TWD_stbd − TWD_port) / 2, then \|TWA\| −= e |
 | heel offset | heel mirrors across tacks in the same wind, or zero at the dock | offset = (heel_stbd + heel_port) / 2 |
-| flow model scale | steady heel: heeling moment = righting moment | k = RM(heel) / (F_side · (z_CE + d_CLR)); the wind is off by √k |
+| flow model scale | steady heel and known righting moment | k = RM(heel) / Σ F_side,i · (z_i + d_CLR), summed over all height bands |
 
 ```bash
 uv run occnet sail simlog out/day1.csv --minutes 60           # a log with known errors, to try it
-uv run occnet sail calibrate out/day1.csv                     # -> data/calib/instruments.json
-uv run occnet sail calibrate out/day2.csv --corrected out/day2_corrected.csv   # continues, narrows
-uv run occnet sail flow main.json jib.json --awa 30 --aws 7 --heel 15 --boat-speed 5.5 \
-    --calibration data/calib/instruments.json --learn-heel   # corrected inputs; learns the model scale
+uv run occnet sail calibrate out/day1.csv --calibration out/sim.json  # keep simulations separate
+uv run occnet sail calibrate data/sessions/trip.csv --calibration data/calib/boatA.json \
+    --corrected out/trip_checked.csv
+uv run occnet sail flow main.json jib.json --awa -30 --aws 7 --heel 15 --boat-speed 5.5 \
+    --calibration data/calib/boatA.json --learn-heel
 ```
 
 The log is a CSV of `t, awa, aws, stw, hdg, sog, cog, heel`: seconds, degrees
 (true headings, AWA + = wind from starboard), knots. These are what a boat's
 data bus (Signal K, NMEA 2000) carries. The flow model scale needs the boat's
 righting moment curve and keel depth (`boat:` in `configs/sail.yaml`). Use
-`--wind-frame mast` when the wind is raw masthead readings, which are already
-in the plane normal to the mast.
+`--wind-frame mast` with both `calibrate` and `flow` for raw apparent wind
+in the plane normal to the mast. Calibration divides the transverse wind
+component by cos(heel) before the horizontal wind triangle and projects
+the corrected apparent wind back to the sensor plane. True wind stays
+horizontal. Missing heel prevents that inverse projection. This assumes
+horizontal airflow, pure heel and negligible sensor motion. Pitch, masthead
+rotation velocity and vertical wind are outside this correction.
+
+Use one raw log per voyage, with increasing timestamps, and a separate
+calibration file per boat. Each call learns the log again. Keep the raw log
+for replay with a fresh file. Within one `calibrate_log` call, extra solver
+passes reuse the same prior and do not count the voyage again.
+Each voyage starts a new current estimate
+while retaining the wheel factor. Until the course through water changes
+by at least 30° from the first accepted fix, the factor stays fixed and
+the current estimate is provisional. The optional CSV column `leeway`
+is in degrees, positive to starboard. Missing leeway assumes 0° and can
+bias current. Missing STW leaves derived true wind blank.
+
+In `--corrected`, `speed_fix_ok` is 1 for accepted velocity pairs, 0 for
+rejected pairs and blank when unchecked. A squared Mahalanobis distance
+above 16 rejects the pair. The checked row then omits STW, heading, SOG,
+COG and derived true wind because this test cannot identify the faulty
+sensor. Review rejected rows alongside the original log. The 30° and 16
+thresholds are starting values for sea trials. This is an offline calibration
+check and does not validate every sensor for autonomous control.
+
+Only use `--learn-heel` on steady samples with the boat's measured stability
+curve and actual loading. The example curve in `configs/sail.yaml` is illustrative.
+Learning skips unsettled solutions, missing STW or heel, incomplete side loads, inconsistent
+wind and sail sides, heel below 2° and heel beyond the table. The saved
+moment ratio is diagnostic and does not rescale the wind or solver forces.
+The flow JSON's `side_loads` are signed transverse forces in N, positive to
+leeward, at heights in m above deck. Their sum must match the negative of
+the solver's `total.heel`. The load-weighted `ce_height_m` is retained for
+display. Heel calibration uses the first moment of transverse force only.
 
 On simulated logs with known errors (log reading 8% low, current 0.5 kn,
 masthead unit 3° off, 2.5° of upwind upwash, IMU 1.5° off, wind oscillating
@@ -668,16 +714,15 @@ masthead unit 3° off, 2.5° of upwind upwash, IMU 1.5° off, wind oscillating
 
 | | after 1 h | after 1 h + 2 h | true |
 |---|---|---|---|
-| log wheel factor | 1.080 | 1.078 | 1.08 |
-| current | 0.50 kn toward 30° | 0.51 kn toward 32° | 0.5 kn toward 30° |
+| log wheel factor | 1.080 | 1.079 | 1.08 |
+| current | 0.50 kn toward 30° | 0.50 kn toward 31° | 0.5 kn toward 30° |
 | wind angle offset | 3.5 ± 0.4° | 3.5 ± 0.3° | 3.0° |
 | upwind upwash | 2.7 ± 0.9° | 2.1 ± 0.7° | 2.5° |
 | heel offset | 1.48 ± 0.22° | 1.48 ± 0.14° | 1.5° |
 | wind angle error, rms | 4.8° → 1.3° | 5.8° → 1.5° | (1° sensor noise) |
 
 The flow model scale, with the wind read 10% low and heel noise of 0.7°,
-comes out at 1.22 (true 1.21) after six steady samples. That means a wind
-correction of ×1.10.
+comes out at 1.22 (true 1.21) after four synthetic steady samples.
 
 What this does not calibrate is the cameras: their pose on the hull has to be
 measured, and every geometric check depends on it (see the limits below).
