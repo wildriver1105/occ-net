@@ -272,13 +272,13 @@ class _Reader(threading.Thread):
         self.source = source
         self._lock = threading.Lock()
         self._latest: Frame | None = None
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._count = 0
         self.dropped = 0
         self.error: str | None = None
 
     def run(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             try:
                 img = self.source.read()
             except Exception as exc:  # noqa: BLE001
@@ -310,7 +310,7 @@ class _Reader(threading.Thread):
             return self._latest
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
 
 @dataclass

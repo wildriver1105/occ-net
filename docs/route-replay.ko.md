@@ -81,6 +81,8 @@ cd out/trip01
 
 ### 해도에 없는 어장
 
+카메라에서 자동으로 부표군을 찾고 여러 위치에서 본 경계를 합치려면 [양식장 관측 지도](farm-map.ko.md)의 `occnet farms map`을 사용한다. 아래 설명은 `occnet route replay`에서 수동으로 찍은 점에 적용된다.
+
 접점에서 카메라 광선을 수면 평면과 교차시켜 위치를 추정한다. 수평선 위, 거리 제한 밖, 자세 결측 등은 제외된다. 수평선에 가까운 점은 작은 피치 오차에도 추정 거리가 크게 바뀐다. 파일의 각 점은 `unverified` 상태로 유지한다. 가까운 관측점 여러 개를 어장 외곽선으로 자동 확정하지 않는다. 별도 검수 후 선박의 관측 레이어에서 사용한다. 공식 전자해도는 [IHO의 ENC 설명](https://iho.int/uploads/user/Services%20and%20Standards/ENCWG/ENCWG8/ENCWG8-4.5_2023_EN_IHO%20S-67%20Mariners%20Guide%20to%20use%20of%20ENC%20data%20in%20ECDIS.pdf#page=18)에 따라 공식 업데이트와 구분한다.
 
 좌표 변환은 [지구 중심 좌표에서 국소 좌표로의 변환](https://proj.org/en/stable/operations/conversions/topocentric.html)을 사용해 북·동 거리를 구한다. 근거리 수면은 평면으로 근사하고 선체 회전과 카메라 설치 회전을 차례로 반영한다. 렌즈 보정은 [OpenCV 일반 투영](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html)과 [어안 투영](https://docs.opencv.org/4.5.5/d2/d14/namespacecv_1_1fisheye.html)을 구분한다.

@@ -136,11 +136,11 @@ def messages(path):
 class Timeline:
     """Independent channels. Never extrapolate position, heading or attitude."""
 
-    def __init__(self, path, cfg):
+    def __init__(self, path, cfg, *, rows=None):
         self.cfg = cfg
         samples = defaultdict(dict)
         sources = defaultdict(set)
-        for row in messages(path):
+        for row in messages(path) if rows is None else rows:
             kind = row.get("type", "combined")
             if kind not in (
                 "position",
