@@ -15,3 +15,4 @@ gps_noise_m: 3
 max_speed_mps: 20
 max_rate_dps: 90
 range_m: 300
+range_scale: 1.0           # horizontal lens-to-target distance multiplier

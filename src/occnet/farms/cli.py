@@ -1,6 +1,7 @@
 """Camera-based aquaculture survey commands."""
 
 import math
+import hashlib
 from contextlib import ExitStack, closing
 from pathlib import Path
 
@@ -10,6 +11,38 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Map unverified buoy arrays from a live camera or a recorded trip.",
 )
+
+
+@app.command("calibrate")
+def calibrate_farms(
+    runs: list[Path] = typer.Argument(
+        ...,
+        exists=True,
+        help="Map result directories or CSVs of run,first,last in acquisition order",
+    ),
+    profile: Path = typer.Option(
+        ..., "--profile", help="Local history for one farm and camera installation"
+    ),
+):
+    """Compare passes and validate a correction on the newest pass."""
+    import cv2
+    from ..route.navigation import read_csv
+    from .profile import update
+
+    windows = []
+    try:
+        for path in runs:
+            if path.is_dir():
+                windows.append((path, 0, None))
+            else:
+                for row in read_csv(path):
+                    windows.append(
+                        (path.parent / row["run"], int(row["first"]), int(row["last"]))
+                    )
+        dest, status = update(profile, windows)
+    except (OSError, ValueError, KeyError, TypeError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Calibration: {status}   {dest / 'report.json'}")
 
 
 @app.command("map")
@@ -30,6 +63,10 @@ def map_farms(
     port: int = typer.Option(11050, min=1, max=65535),
     camera_index: int = typer.Option(0, min=0),
     camera: str = "bow",
+    profile: Path | None = typer.Option(
+        None,
+        help="Apply the active calibration and register this single pass after capture",
+    ),
     offset_s: float = 0,
     lag_s: float = typer.Option(
         1.25, min=0.05, max=3, help="Live buffer for interpolation"
@@ -57,6 +94,7 @@ def map_farms(
     from .detect import Detector, DEFAULT_WEIGHTS
     from .fusion import Limits
     from .mapper import Mapper
+    from .profile import apply_profile, update
     from .stream import connected, live_frames, recorded_frames
 
     if host:
@@ -107,6 +145,10 @@ def map_farms(
                     raise ValueError("Cannot create monitor.mp4")
             try:
                 for image, index, t, timeline in stream:
+                    if profile and mapper.cam is None:
+                        mapper.cfg = apply_profile(
+                            profile, camera, cfg, image.shape[1::-1]
+                        )
                     screen = mapper.process(image, index, t, timeline, camera, records)
                     if save_video:
                         writer.write(screen)
@@ -116,11 +158,19 @@ def map_farms(
                             break
             except KeyboardInterrupt:
                 pass
+            if video:
+                with video.open("rb") as source:
+                    mapper.video_sha256 = hashlib.file_digest(
+                        source, "sha256"
+                    ).hexdigest()
         typer.echo(
             f"{mapper.aligned}/{mapper.count} frames aligned. Map: {out / 'farms.geojson'}"
         )
         if not mapper.aligned:
             raise typer.Exit(1)
+        if profile:
+            dest, status = update(profile, [(out, 0, None)])
+            typer.echo(f"Calibration: {status}   {dest / 'report.json'}")
     except (
         OSError,
         ValueError,

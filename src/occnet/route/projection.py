@@ -29,6 +29,7 @@ class Settings:
     max_speed_mps: float = 20
     max_rate_dps: float = 90
     range_m: float = 300
+    range_scale: float = 1.0
     sources: dict = field(default_factory=dict)
 
     @classmethod
@@ -63,6 +64,8 @@ class Settings:
             raise ValueError("Invalid height or sensor limits")
         if not 1 <= self.range_m <= 1000 or abs(self.variation_deg or 0) > 180:
             raise ValueError("Invalid local range or magnetic variation")
+        if not 0.75 <= self.range_scale <= 1.25:
+            raise ValueError("Invalid horizontal range scale")
         if bool(self.intrinsics) == (self.hfov_deg is not None):
             raise ValueError("Specify exactly one of intrinsics or hfov_deg")
         if self.hfov_deg is not None and not 1 < self.hfov_deg < 179:
@@ -103,11 +106,14 @@ class View:
         if self.eye[2] >= 0:
             raise Unavailable("camera_below_plane")
         self.limit = cfg.range_m
+        self.range_scale = cfg.range_scale
 
     def project(self, points):
         """NED points to pixels. Keep gaps behind, outside the range or lens."""
         rel = points - self.eye
-        xyz = rel @ self.basis
+        # Inverse of the horizontal slant correction in water_point(). Do not
+        # rescale the GNSS lever arm or change the physical mounting height.
+        xyz = (rel / [self.range_scale, self.range_scale, 1]) @ self.basis
         ok = (xyz[:, 2] > 0.1) & (np.linalg.norm(rel[:, :2], axis=1) <= self.limit)
         uv = np.full((len(rel), 2), np.nan)
         if not ok.any():
@@ -153,7 +159,7 @@ class View:
         ray = self.basis @ self.rays([[u, v]])[0]
         if not np.isfinite(ray).all() or ray[2] <= 0:
             raise Unavailable("above_horizon")
-        ne = self.eye[:2] - self.eye[2] * ray[:2] / ray[2]
+        ne = self.eye[:2] - self.eye[2] * self.range_scale * ray[:2] / ray[2]
         distance = np.linalg.norm(ne - self.eye[:2])
         if distance > self.limit:
             raise Unavailable("beyond_range")

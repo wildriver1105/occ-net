@@ -126,6 +126,7 @@ class Mapper:
         self.count = 0
         self.aligned = 0
         self.snapshot = None
+        self.video_sha256 = None
 
     def process(self, image, index, t, timeline, name, log):
         if self.cam is None:
@@ -208,6 +209,7 @@ class Mapper:
             limits=asdict(self.map.limits),
             threshold=self.detector.threshold,
             weights_sha256=self.detector.sha256,
+            video_sha256=self.video_sha256,
             mode=self.mode,
         )
         publish(self.out / "summary.json", encode(summary))

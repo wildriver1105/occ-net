@@ -55,14 +55,14 @@ def project_contacts(view, contacts, limits):
         shallow = elevation - math.radians(limits.angle_error_deg)
         if shallow <= 0:
             continue
-        distance = -view.eye[2] * horizontal / ray[2]
-        error = -view.eye[2] / math.tan(shallow) - distance
+        distance = -view.eye[2] * view.range_scale * horizontal / ray[2]
+        error = -view.eye[2] * view.range_scale / math.tan(shallow) - distance
         if (
             distance > min(limits.range_m, view.limit)
             or error > limits.max_range_error_m
         ):
             continue
-        ne = view.eye[:2] - view.eye[2] * ray[:2] / ray[2]
+        ne = view.eye[:2] - view.eye[2] * view.range_scale * ray[:2] / ray[2]
         result.append((contact, ray, ne, error))
     if not result:
         return []
