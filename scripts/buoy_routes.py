@@ -28,6 +28,8 @@ NAMES = [
     "shoreline",
     "yacht_part",
 ]
+EDITS = Path("data/buoy_review_v12.jsonl")
+SCENE = ["sky", "visible_water", "shoreline", "surface_object", "yacht_part"]
 SPLITS = ["train", "val", "test"]
 SOURCE = Path("data/Buoy 5TH VERSION.v12i.yolov11")
 CACHE = Path("out/buoy-scene-v1")
@@ -249,28 +251,76 @@ def overlap_review(shape, labels):
     return hits
 
 
-def write_review(src, out):
+def apply_edit(path, size, labels, edit):
+    """Replay only against the exact reviewed annotation version (indices after deduplication)."""
+    if hashlib.sha256(path.read_bytes()).hexdigest() != edit["label"]:
+        raise ValueError(f"Reviewed annotation has changed: {path}")
+    exclude = set(edit["remove"])
+    if not exclude.issubset(range(len(labels))):
+        raise ValueError(f"Invalid review indices: {path}")
+    result = [item for j, item in enumerate(labels) if j not in exclude]
+    for c, xy in edit["insert"]:
+        p = np.asarray(xy, dtype=np.float64) / (np.array(size) - 1)
+        if (
+            c not in range(len(NAMES))
+            or p.ndim != 2
+            or p.shape[1] != 2
+            or len(p) < 3
+            or not np.isfinite(p).all()
+            or p.min() < 0
+            or p.max() > 1
+            or not cv2.contourArea(p.astype(np.float32))
+        ):
+            raise ValueError(f"Invalid review polygon: {path}")
+        result.append((c, p.round(7), False))
+    return result
+
+
+def write_training_views(out, config):
+    """Separate six-class instance training and pixel-level scene training."""
+    objects, scene = out / "objects", out / "scene"
+    (objects / "images").symlink_to("../images", target_is_directory=True)
+    (scene / "masks").symlink_to("../masks", target_is_directory=True)
+    for folder, names in [(objects, NAMES), (scene, SCENE)]:
+        view = dict(config, path=str(folder.resolve()), names=names)
+        if folder == scene:
+            view["masks_dir"] = "masks"
+        for split in SPLITS:
+            shutil.copyfile(out / config[split], folder / config[split])
+        (folder / "data.yaml").write_text(yaml.safe_dump(view, sort_keys=False))
+
+
+def overlays(labels, w, h):
+    parts = []
+    colors = ["#ffc62b", "#ff9233", "#ff5038", "#3fe4fc", "#a5e743", "#ff44ea"]
+    for c, points, _ in labels:
+        coords = " ".join(f"{x:.2f},{y:.2f}" for x, y in points * [w, h])
+        parts.append(
+            f'<polygon points="{coords}" stroke="{colors[c]}" fill="{colors[c]}"><title>{NAMES[c]}</title></polygon>'
+        )
+    return "".join(parts)
+
+
+def write_review(src, out, edits):
     """Local contact sheet. Show original annotations before any inferred land."""
     items = []
     for line in (out / "manifest.jsonl").read_text().splitlines():
         rec = json.loads(line)
-        if not rec["own_overlap"]:
+        if not rec["original_overlap"]:
             continue
         path = src / rec["source"]
         with Image.open(path) as im:
             w, h = im.size
-        overlays = []
-        colors = ["#ffc62b", "#ff9233", "#ff5038", "#3fe4fc", "#a5e743", "#ff44ea"]
-        for c, points, _ in annotations(label_file(path)):
-            coords = " ".join(f"{x:.2f},{y:.2f}" for x, y in points * [w, h])
-            overlays.append(
-                f'<polygon points="{coords}" stroke="{colors[c]}" fill="{colors[c]}"><title>{NAMES[c]}</title></polygon>'
-            )
+        before = list(annotations(label_file(path)))
+        edit = edits.get(rec["sha256"])
+        after = apply_edit(label_file(path), (w, h), before, edit) if edit else before
+        reason = escape(edit["note"]) if edit else "미검수"
+        status = "보류" if rec["own_overlap"] else "반영"
         url = f"images/{rec['split']}/{quote(path.name)}"
-        hits = ", ".join(rec["own_overlap"])
-        items.append(f'''<figure><figcaption>{len(items) + 1:02} · {hits}</figcaption>
+        hits = ", ".join(rec["original_overlap"])
+        items.append(f'''<figure><figcaption>{len(items) + 1:02} · {status} · {reason} ({hits})</figcaption>
 <div><img loading="lazy" width="{w}" height="{h}" alt="원본 사진" src="{url}">
-<svg viewBox="0 0 {w} {h}">{"".join(overlays)}</svg></div>
+<svg viewBox="0 0 {w} {h}"><g class="before">{overlays(before, w, h)}</g><g class="after">{overlays(after, w, h)}</g></svg></div>
 <a href="{url}">{escape(path.name)}</a></figure>''')
     (out / "review.html").write_text(f"""<!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -280,13 +330,13 @@ header{{position:sticky;top:0;background:#0d1823;z-index:1;padding:12px 0}}
 h1{{font-size:21px;margin:0 0 6px}}figure{{margin:0 0 32px}}div{{position:relative}}
 img,svg{{display:block;width:100%;height:auto}}svg{{position:absolute;inset:0}}
 polygon{{stroke-width:2;vector-effect:non-scaling-stroke;fill-opacity:.19}}
-body:has(#hide:checked) svg,div:active svg{{visibility:hidden}}
+body:not(:has(#original:checked)) .before,body:has(#original:checked) .after,body:has(#hide:checked) svg,div:active svg{{visibility:hidden}}
 a{{color:#92b6dc;font-size:13px;overflow-wrap:anywhere}}label{{cursor:pointer}}
 </style><header><h1>자선 부품과 겹친 원본 라벨 · {len(items)}장</h1>
 <span style="color:#ff44ea">자선 부품</span> · <span style="color:#ffc62b">부표</span> ·
 <span style="color:#ff5038">부유물</span> · <span style="color:#3fe4fc">다른 선박</span> ·
-<span style="color:#a5e743">해안선</span>　<label><input id="hide" type="checkbox"> 라벨 숨기기</label>
-</header><p>사진을 누르는 동안 원본을 볼 수 있습니다. 파일명을 누르면 원본 크기로 열립니다. 겹침은 검수 사유이며 오표기로 확정된 것은 아닙니다.</p>
+<span style="color:#a5e743">해안선</span>　<label><input id="original" type="checkbox"> 수정 전</label>　<label><input id="hide" type="checkbox"> 라벨 숨기기</label>
+</header><p>사진을 누르는 동안 원본을 볼 수 있습니다. 파일명을 누르면 원본 크기로 열립니다. 기본 화면은 검수 후 주석입니다. 학습용 해안선 자동 보정 전의 윤곽을 보여 줍니다.</p>
 {"".join(items)}</html>""")
 
 
@@ -298,10 +348,21 @@ def export(args):
     paths = sorted(src.glob("*/images/*.jpg"))
     if not paths or len(set(p.stem for p in paths)) != len(paths):
         raise ValueError("Missing images or duplicate image stems")
+    edits = {}
+    if args.edits.exists():
+        for line in args.edits.read_text().splitlines():
+            edit = json.loads(line)
+            if edit["image"] in edits:
+                raise ValueError("Duplicate review")
+            edits[edit["image"]] = edit
+    elif args.edits != EDITS:
+        raise FileNotFoundError(args.edits)
+    else:
+        print("No local review file. Overlapping frames will remain on hold.")
     groups = split_groups(paths)
     out.mkdir(parents=True, exist_ok=False)
     for split in SPLITS:
-        for subdir in ["images", "labels", "masks"]:
+        for subdir in ["images", "labels", "masks", "objects/labels", "scene/images"]:
             (out / subdir / split).mkdir(parents=True)
     split_lists = defaultdict(list)
     counts = defaultdict(Counter)
@@ -325,7 +386,12 @@ def export(args):
             shape = (round(640 * h / w), 640)
             probs = cv2.resize(probs, shape[::-1])
             labels = list(annotations(label_file(path)))
-            hits = overlap_review(shape, labels)
+            original_overlap = overlap_review(shape, labels)
+            edit = edits.get(key)
+            if edit:
+                labels = apply_edit(label_file(path), (w, h), labels, edit)
+                counts[split]["reviewed"] += 1
+            hits = overlap_review(shape, labels) if edit else original_overlap
             rows, mask, center, status = derive(probs, labels)
             if hits:
                 status = "review_own_overlap"
@@ -341,11 +407,24 @@ def export(args):
             shutil.copyfile(path, out / "images" / split / path.name)
             if not cv2.imwrite(str(out / "masks" / split / (name + ".png")), mask):
                 raise OSError(name)
-            with (out / "labels" / split / (name + ".txt")).open("w") as f:
-                for c, p in rows:
-                    f.write(
-                        str(c) + " " + " ".join(f"{v:.7f}" for v in p.ravel()) + "\n"
-                    )
+            # Keep the PNG labels at their real resolution; semantic loaders
+            # require pixel-for-pixel correspondence with their input JPG.
+            small = cv2.resize(
+                cv2.imread(str(path), cv2.IMREAD_REDUCED_COLOR_2),
+                shape[::-1],
+                interpolation=cv2.INTER_AREA,
+            )
+            if not cv2.imwrite(str(out / "scene/images" / split / path.name), small):
+                raise OSError(path)
+            polygons = [
+                str(c) + " " + " ".join(f"{v:.7f}" for v in p.ravel()) + "\n"
+                for c, p in rows
+            ]
+            rel = Path("labels") / split / (name + ".txt")
+            (out / rel).write_text("".join(polygons))
+            (out / "objects" / rel).write_text(
+                "".join(s for s in polygons if not s.startswith("6 "))
+            )
             record = dict(
                 source=str(path.relative_to(src)),
                 sha256=key,
@@ -353,12 +432,18 @@ def export(args):
                 split=split,
                 stem=name,
                 status=status,
+                original_overlap=original_overlap,
+                reviewed=bool(edit),
                 own_overlap=hits,
                 centerline=None if center is None else center.round(7).tolist(),
             )
             manifest.write(json.dumps(record) + "\n")
+    if edits.keys() - hashes:
+        raise ValueError("Some reviewed images are missing in the source")
+    if edits:
+        shutil.copyfile(args.edits, out / "reviewed.jsonl")
     (out / "review.tsv").write_text(
-        "split/stem\toverlapping_classes\n" + "\n".join(review) + "\n"
+        "split/stem\toverlapping_classes\n" + "".join(f"{row}\n" for row in review)
     )
     config = {
         "path": str(out.resolve()),
@@ -374,7 +459,8 @@ def export(args):
         Path(__file__).resolve().parents[1] / "docs/buoy-routes.ko.md",
         out / "README.md",
     )
-    write_review(src, out)
+    write_review(src, out, edits)
+    write_training_views(out, config)
     print(json.dumps(counts, indent=2))
 
 
@@ -383,4 +469,5 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, default=SOURCE)
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--output", type=Path, default=Path("data/buoy_routes"))
+    parser.add_argument("--edits", type=Path, default=EDITS)
     export(parser.parse_args())

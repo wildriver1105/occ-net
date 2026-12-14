@@ -31,3 +31,6 @@ data/sail_synth/
 # Local Roboflow export and derived maritime segmentation dataset
 /data/Buoy 5TH VERSION.v12i.yolov11/
 /data/buoy_routes*/
+
+# Local image-specific annotation edits
+/data/buoy_review_v12.jsonl

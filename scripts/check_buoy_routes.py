@@ -8,7 +8,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 import yaml
-from buoy_routes import SPLITS, raster
+from buoy_routes import NAMES, SCENE, SPLITS, raster
+from PIL import Image
 from tqdm import tqdm
 
 
@@ -19,6 +20,16 @@ def check(root):
     used = {s: set((root / (s + ".txt")).read_text().splitlines()) for s in SPLITS}
     config = yaml.safe_load((root / "data.yaml").read_text())
     assert Path(config["path"]) == root.resolve()
+    for sub, names in [("objects", NAMES), ("scene", SCENE)]:
+        subconfig = yaml.safe_load((root / sub / "data.yaml").read_text())
+        assert (
+            subconfig["names"] == names
+            and Path(subconfig["path"]) == (root / sub).resolve()
+        )
+        for split in SPLITS:
+            assert (root / sub / subconfig[split]).read_bytes() == (
+                root / config[split]
+            ).read_bytes()
     for line in tqdm((root / "manifest.jsonl").read_text().splitlines(), mininterval=5):
         rec = json.loads(line)
         split, stem = rec["split"], rec["stem"]
@@ -33,8 +44,16 @@ def check(root):
             used[split].remove(name)
         mask = cv2.imread(str(root / "masks" / split / (stem + ".png")), 0)
         assert mask is not None and not np.any((mask > 4) & (mask != 255))
+        assert (root / "objects" / name).samefile(root / name)
+        with Image.open(root / "scene" / name) as im:
+            assert im.size == mask.shape[::-1]
+        rel = Path("labels") / split / (stem + ".txt")
+        lines = (root / rel).read_text().splitlines()
+        assert (root / "objects" / rel).read_text().splitlines() == [
+            s for s in lines if not s.startswith("6 ")
+        ]
         count = 0
-        for row in (root / "labels" / split / (stem + ".txt")).read_text().splitlines():
+        for row in lines:
             cls, *vals = row.split()
             c = int(cls)
             xy = np.array(vals, np.float32).reshape(-1, 2)
@@ -66,18 +85,26 @@ def check(root):
 
 
 def load_yolo(root):
-    from ultralytics.data import YOLODataset
+    from ultralytics.data.dataset import SemanticDataset, YOLODataset
     from ultralytics.data.utils import check_det_dataset
 
-    data = check_det_dataset(str(root / "data.yaml"), autodownload=False)
-    for key in SPLITS:
-        ds = YOLODataset(
-            img_path=data[key], data=data, imgsz=640, augment=False, task="segment"
-        )
-        assert len(ds) == len(Path(data[key]).read_text().splitlines())
-        assert all(len(lb["cls"]) == len(lb["segments"]) for lb in ds.labels)
-        batch = ds.collate_fn([ds[i] for i in (0, len(ds) // 2, len(ds) - 1)])
-        print(key, len(ds), batch["img"].shape, batch["masks"].shape)
+    for sub in (root, root / "objects", root / "scene"):
+        data = check_det_dataset(str(sub / "data.yaml"), autodownload=False)
+        semantic = sub == root / "scene"
+        dataset = SemanticDataset if semantic else YOLODataset
+        task = "semantic" if semantic else "segment"
+        for key in SPLITS:
+            ds = dataset(
+                img_path=data[key], data=data, imgsz=640, augment=False, task=task
+            )
+            assert len(ds) == len(Path(data[key]).read_text().splitlines())
+            if not semantic:
+                assert all(len(lb["cls"]) == len(lb["segments"]) for lb in ds.labels)
+            batch = ds.collate_fn([ds[i] for i in (0, len(ds) // 2, len(ds) - 1)])
+            masks = batch["semantic_mask" if semantic else "masks"]
+            if semantic:
+                assert ((masks < len(SCENE)) | (masks == 255)).all()
+            print(sub.name, key, len(ds), batch["img"].shape, masks.shape)
 
 
 if __name__ == "__main__":
