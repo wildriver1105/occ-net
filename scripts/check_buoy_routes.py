@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import yaml
 from buoy_routes import NAMES, SCENE, SPLITS, raster
+from data_storage import digest
 from PIL import Image
 from tqdm import tqdm
 
@@ -37,7 +38,7 @@ def check(root):
         assert rec["sha256"] not in seen
         seen.add(rec["sha256"])
         name = f"./images/{split}/{stem}.jpg"
-        assert (root / name).is_file()
+        assert digest(root / name) == rec["sha256"], name
         if rec["own_overlap"]:
             assert name not in used[split]
         else:

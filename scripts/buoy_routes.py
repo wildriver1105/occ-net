@@ -17,6 +17,7 @@ from urllib.parse import quote
 import cv2
 import numpy as np
 import yaml
+from data_storage import copy_new
 from PIL import Image
 from tqdm import tqdm
 
@@ -404,7 +405,7 @@ def export(args):
             counts[split]["images"] += 1
             counts[split]["has_yacht_part"] += any(c == 5 for c, p in rows)
             counts[split]["has_shoreline"] += any(c == 4 for c, p in rows)
-            shutil.copyfile(path, out / "images" / split / path.name)
+            copy_new(path, out / "images" / split / path.name)
             if not cv2.imwrite(str(out / "masks" / split / (name + ".png")), mask):
                 raise OSError(name)
             # Keep the PNG labels at their real resolution; semantic loaders
@@ -422,9 +423,13 @@ def export(args):
             ]
             rel = Path("labels") / split / (name + ".txt")
             (out / rel).write_text("".join(polygons))
-            (out / "objects" / rel).write_text(
-                "".join(s for s in polygons if not s.startswith("6 "))
-            )
+            objects = out / "objects" / rel
+            if center is None:
+                copy_new(out / rel, objects)
+            else:
+                objects.write_text(
+                    "".join(s for s in polygons if not s.startswith("6 "))
+                )
             record = dict(
                 source=str(path.relative_to(src)),
                 sha256=key,

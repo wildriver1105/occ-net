@@ -34,3 +34,6 @@ data/sail_synth/
 
 # Local image-specific annotation edits
 /data/buoy_review_v12.jsonl
+
+# Local checksums and snapshots of reviewed data
+/data/history/
