@@ -1,0 +1,17 @@
+# Example only. Measure for each camera, boat and video mode.
+height_m: 2.0              # optical centre above water with boat level
+offset_frd_m: [0, 0, 0]    # GNSS antenna to lens, forward/right/down in metres
+yaw_deg: 0                 # positive starboard
+pitch_deg: 0               # positive bow up (downward camera is negative)
+roll_deg: 0                # positive starboard down
+hfov_deg: 80               # remove when using intrinsics below
+# intrinsics: ../data/calib/bow.json  # CameraModel JSON, relative to this YAML
+# variation_deg: -8.0      # optional local east-positive override for Magnetic only
+# sources: {heading: 204, position: 205}  # select one if duplicate PGN sources
+max_gap_s: 1.5
+fix_ttl_s: 3
+variation_ttl_s: 600
+gps_noise_m: 3
+max_speed_mps: 20
+max_rate_dps: 90
+range_m: 300

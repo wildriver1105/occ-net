@@ -21,8 +21,10 @@ app = typer.Typer(
 calib_app = typer.Typer(no_args_is_help=True, help="Camera calibration.")
 app.add_typer(calib_app, name="calib")
 
+from .route.cli import app as route_app  # noqa: E402
 from .sail.cli import sail_app  # noqa: E402
 
+app.add_typer(route_app, name="route")
 app.add_typer(sail_app, name="sail")
 
 console = Console()
