@@ -12,9 +12,22 @@ from safetensors.torch import save_file
 from occnet.farms.detect import FarmNet
 
 
+def training_root(root):
+    version = root / "areas-v1"
+    if version.exists():
+        if not (version / "eligible").is_dir():
+            raise ValueError(f"Incomplete area dataset: {version}")
+        root = version
+    if (root / "eligible").exists() and not (root / "summary.json").is_file():
+        raise ValueError(f"Incomplete area dataset: {root}")
+    return root
+
+
 def examples(root, split, count, seed):
+    root = training_root(root)
+    directory = "labels" if (root / "eligible").is_dir() else "objects/labels"
     groups = [[], [], []]
-    for path in sorted((root / "objects/labels" / split).glob("*.txt")):
+    for path in sorted((root / directory / split).glob("*.txt")):
         labels = path.read_text().splitlines()
         group = (
             0
@@ -33,6 +46,7 @@ def examples(root, split, count, seed):
 
 
 def read(root, path):
+    root = training_root(root)
     frame = cv2.imread(
         str(root / "scene/images" / path.parent.name / (path.stem + ".jpg"))
     )
@@ -54,15 +68,31 @@ def read(root, path):
     heat = np.zeros_like(area)
     for u, v in points:
         heat[v, u] = 1
-    # A dense neighbourhood is weak supervision, not an official farm label.
-    neighbours = cv2.boxFilter(
-        heat, cv2.CV_32F, (41, 41), normalize=False, borderType=cv2.BORDER_CONSTANT
-    )
-    area[neighbours >= 6] = 1
-    focus = np.argwhere((heat + area) > 0)
+    if (root / "eligible").is_dir():
+        mask = root / "masks" / path.parent.name / (path.stem + ".png")
+        raw = cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE)
+        if raw is None or not np.isin(raw, [0, 1, 2, 3, 255]).all():
+            raise ValueError(f"Missing or invalid buoy area mask: {mask}")
+        raw = cv2.resize(raw, (320, 180), interpolation=cv2.INTER_NEAREST)
+        area = ((raw == 1) | (raw == 2)).astype(np.float32)
+        area[(raw == 3) | (raw == 255)] = -1
+    else:
+        neighbours = cv2.boxFilter(
+            heat, cv2.CV_32F, (41, 41), normalize=False, borderType=cv2.BORDER_CONSTANT
+        )
+        area[neighbours >= 6] = 1
+    focus = np.argwhere((heat > 0) | (area == 1))
     soft = cv2.GaussianBlur(heat.astype(np.float32), (5, 5), 0.8)
     soft = np.clip(soft * 4.02, 0, 1)
     return frame, np.stack([soft, area]), focus, explicit, points
+
+
+def area_loss(logits, target):
+    valid = target >= 0
+    loss = F.binary_cross_entropy_with_logits(
+        logits, target.clamp_min(0), reduction="none"
+    )
+    return (loss * valid).sum() / valid.sum().clamp_min(1)
 
 
 def train(args):
@@ -70,6 +100,7 @@ def train(args):
     torch.set_num_threads(args.threads)
     cv2.setNumThreads(1)
     rng = np.random.default_rng(args.seed)
+    use_areas = (training_root(args.data) / "eligible").is_dir()
     files = examples(args.data, "train", args.count, args.seed)
     data = [read(args.data, p) for p in files]
     farms = [i for i, d in enumerate(data) if d[3]]
@@ -77,7 +108,13 @@ def train(args):
         raise ValueError("No fishfarm annotations")
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "train.json").write_text(
-        json.dumps(dict(seed=args.seed, files=[p.name for p in files]))
+        json.dumps(
+            dict(
+                seed=args.seed,
+                data=str(training_root(args.data)),
+                files=[p.name for p in files],
+            )
+        )
     )
     print(len(data), "images,", len(farms), "explicit", flush=True)
     model = FarmNet().to(args.device, memory_format=torch.channels_last)
@@ -123,8 +160,13 @@ def train(args):
             pos,
             -((1 - pred) ** 2) * F.logsigmoid(heat),
             -(pred**2) * (1 - mask) ** 4 * F.logsigmoid(-heat),
-        ).sum() / pos.sum().clamp(min=20)
-        loss = loc + 0.8 * F.binary_cross_entropy_with_logits(area, y[:, 1:2])
+        )
+        # Missing point annotations within reviewed rows are not negative
+        # examples. Keep supervising known contacts and the open background.
+        if use_areas:
+            loc = loc.masked_fill((y[:, 1:2] != 0) & (mask == 0), 0)
+        loc = loc.sum() / pos.sum().clamp(min=20)
+        loss = loc + 0.8 * area_loss(area, y[:, 1:2])
         opt.zero_grad()
         loss.backward()
         opt.step()

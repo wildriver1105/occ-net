@@ -35,7 +35,7 @@ def evaluate(args):
         for q in args.thresholds
     }
     for path in files:
-        image, _, _, farm, points = read(args.data, path)
+        image, targets, _, farm, points = read(args.data, path)
         contacts = sorted(net.predict(image), key=lambda c: -c.score)
         if points:
             tree = cKDTree(2 * np.array(points) + 1)
@@ -52,7 +52,7 @@ def evaluate(args):
             if len(points) >= 15:
                 r["dense"] += 1
                 r["dense_detected"] += int(clustered)
-            if not points and not farm:
+            if not points and not farm and not targets[1].any():
                 r["empty"] += 1
                 r["empty_flagged"] += int(clustered)
             if not points or farm:
