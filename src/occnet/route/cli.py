@@ -39,6 +39,16 @@ def replay_cmd(
     frame_times: Path | None = typer.Option(
         None, exists=True, help="Explicit frame,timestamp CSV instead of PTS"
     ),
+    landmarks: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Verified chart landmarks GeoJSON and local reference photos",
+    ),
+    landmark_profile: Path | None = typer.Option(
+        None, help="Read and update the validated optical range scale"
+    ),
+    camera: str = "bow",
     marks: Path | None = typer.Option(
         None, exists=True, help="Measured fixed landmarks CSV"
     ),
@@ -61,6 +71,9 @@ def replay_cmd(
             start=start,
             offset_s=offset_s,
             frame_times=frame_times,
+            landmarks=landmarks,
+            landmark_profile=landmark_profile,
+            camera=camera,
             marks=marks,
             sightings=sightings,
         )
@@ -218,3 +231,29 @@ def pick(
             writer.writerow(header)
         writer.writerow(values)
     typer.echo(f"Saved {name} to {out}")
+
+
+@app.command()
+def references(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    chart: Path = typer.Option(
+        ..., exists=True, help="Verified WGS84 landmarks without photos"
+    ),
+    clicks: Path = typer.Option(
+        ..., exists=True, help="Pixel-only CSV from route pick"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", "-o", help="New local chart and reference directory"
+    ),
+    radius: int = typer.Option(
+        25, min=6, max=255, help="Half-width of the reference crop in pixels"
+    ),
+):
+    """Attach one or more camera views to each chart point."""
+    import cv2
+    from ..landmarks.catalog import references as build
+
+    try:
+        typer.echo(str(build(video, chart, clicks, out, radius)))
+    except (OSError, ValueError, KeyError, TypeError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc

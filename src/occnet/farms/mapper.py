@@ -121,6 +121,7 @@ class Mapper:
         self.out = out
         self.mode = mode
         self.cam = None
+        self.tracker = None
         self.center = np.zeros(2)
         self.features = []
         self.count = 0
@@ -147,8 +148,13 @@ class Mapper:
         )
         try:
             candidate = timeline.pose(t)
-            view = View(candidate, self.cam, self.cfg)
-            pose = candidate
+            if self.tracker:
+                image = image.copy()
+                pose, view = self.tracker.process(image, index, t, candidate)
+                row.update(raw_pose=asdict(candidate), range_scale=view.range_scale)
+            else:
+                view = View(candidate, self.cam, self.cfg)
+                pose = candidate
             self.aligned += 1
             positioned = project_contacts(view, hits, self.map.limits)
             added = self.map.observe(t, name, view, positioned)
@@ -163,6 +169,8 @@ class Mapper:
             )
         except Unavailable as exc:
             status = str(exc)
+            if self.tracker and pose is None:
+                self.tracker.missing(index, t, status)
         layers = self.map.layers(self.center)
         self.features = self.map.features(*layers)
         row.update(status=status, contacts=positioned, view_count=len(self.map.samples))
@@ -181,6 +189,10 @@ class Mapper:
             views=len(self.map.samples),
             features=self.features,
         )
+        if self.tracker and pose:
+            self.snapshot.update(
+                raw_vessel=asdict(candidate), landmarks=self.tracker.readout
+            )
         publish(self.out / "farms.geojson", encode(self.snapshot))
         screen = panel(
             image,
@@ -211,5 +223,6 @@ class Mapper:
             weights_sha256=self.detector.sha256,
             video_sha256=self.video_sha256,
             mode=self.mode,
+            landmark_corrections=bool(self.tracker),
         )
         publish(self.out / "summary.json", encode(summary))

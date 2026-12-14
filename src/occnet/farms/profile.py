@@ -34,6 +34,8 @@ def pixel(row, cam):
 def load_pass(folder, first=0, last=None):
     """Reduce a run to uniformly spaced usable frames plus any surveyed marks."""
     meta = json.loads((folder / "summary.json").read_text())
+    if meta.get("landmark_corrections"):
+        raise ValueError("Use raw passes for farm calibration, without --landmarks")
     cam = CameraModel.from_dict(meta["camera"])
     marks = {}
     if (folder / "marks.csv").is_file():

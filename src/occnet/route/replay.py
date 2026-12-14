@@ -111,7 +111,12 @@ def replay(
     frame_times=None,
     marks=None,
     sightings=None,
+    landmarks=None,
+    landmark_profile=None,
+    camera="bow",
 ):
+    if landmark_profile and not landmarks:
+        raise ValueError("--landmark-profile requires --landmarks")
     cfg = Settings.load(config)
     timeline = Timeline(log, cfg)
     plan = ecef(read_route(route))
@@ -143,6 +148,12 @@ def replay(
         known = observations(marks, w, h, True)
         contacts = observations(sightings, w, h, False)
         out.mkdir(parents=True, exist_ok=False)
+        tracker = None
+        if landmarks:
+            from ..landmarks.tracker import Tracker
+
+            tracker = Tracker(landmarks, landmark_profile, out, camera, cfg, cam)
+            stack.callback(tracker.finish)
         writer = cv2.VideoWriter(
             str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h)
         )
@@ -184,12 +195,17 @@ def replay(
             paths, dots = [], []
             try:
                 pose = timeline.pose(t)
-                view = View(pose, cam, cfg)
+                if tracker:
+                    pose, view = tracker.process(img, index, t, pose)
+                else:
+                    view = View(pose, cam, cfg)
                 leg, xte, distance, paths = view.plan(plan)
                 distances.append(distance)
                 status = "visible" if paths else "out_of_view"
             except Unavailable as exc:
                 status = str(exc)
+                if tracker and view is None:
+                    tracker.missing(index, t, status)
                 view = None
             for row, u, v in known.pop(index, []):
                 predicted = None
@@ -282,6 +298,8 @@ def replay(
                 frame_times=frame_times,
                 marks=marks,
                 sightings=sightings,
+                landmarks=landmarks,
+                landmark_profile=landmark_profile,
             ).items()
             if v
         },

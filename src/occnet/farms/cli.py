@@ -62,6 +62,15 @@ def map_farms(
     host: str | None = typer.Option(None, help="Live read-only SeaTalk TCP gateway"),
     port: int = typer.Option(11050, min=1, max=65535),
     camera_index: int = typer.Option(0, min=0),
+    landmarks: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Verified chart landmarks GeoJSON and local reference photos",
+    ),
+    landmark_profile: Path | None = typer.Option(
+        None, help="Read and update the validated optical range scale"
+    ),
     camera: str = "bow",
     profile: Path | None = typer.Option(
         None,
@@ -97,6 +106,12 @@ def map_farms(
     from .profile import apply_profile, update
     from .stream import connected, live_frames, recorded_frames
 
+    if landmark_profile and not landmarks:
+        raise typer.BadParameter("--landmark-profile requires --landmarks")
+    if landmarks and profile:
+        raise typer.BadParameter(
+            "Use the calibrated camera YAML with --landmarks and omit --profile"
+        )
     if host:
         if video or log or start is not None or frame_times:
             raise typer.BadParameter("Live and replay inputs cannot be mixed")
@@ -149,6 +164,14 @@ def map_farms(
                         mapper.cfg = apply_profile(
                             profile, camera, cfg, image.shape[1::-1]
                         )
+                    if landmarks and mapper.cam is None:
+                        from ..landmarks.tracker import Tracker
+
+                        mapper.cam = cfg.camera(*image.shape[1::-1])
+                        mapper.tracker = Tracker(
+                            landmarks, landmark_profile, out, camera, cfg, mapper.cam
+                        )
+                        stack.callback(mapper.tracker.finish)
                     screen = mapper.process(image, index, t, timeline, camera, records)
                     if save_video:
                         writer.write(screen)
