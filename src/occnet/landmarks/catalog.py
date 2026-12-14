@@ -82,12 +82,19 @@ def catalog(path: Path):
         lat, lon = coordinates(dict(lat=lat, lon=lon))
         height = number(info["height_m"])
         accuracy = number(info["accuracy_m"])
-        if not (0 <= height <= 150 and 0 < accuracy <= 5 and info["templates"]):
+        if not (0 <= height <= 150 and 0 < accuracy <= 5):
             raise ValueError(
                 f"Check water-relative height, accuracy and templates for {name}"
             )
         patches = []
-        for spec in info["templates"]:
+        if not info.get("templates"):
+            if (kind == "lighthouse" and height == 0) or (
+                kind == "breakwater_end" and height != 0
+            ):
+                raise ValueError(
+                    f"{name}: AI expects lantern height or breakwater waterline"
+                )
+        for spec in info.get("templates", []):
             source = (path.parent / spec["image"]).resolve()
             if not source.is_relative_to(
                 path.parent.resolve()
@@ -185,6 +192,8 @@ def references(video, chart, clicks, out, radius):
             )
     finally:
         cap.release()
+    if not all(targets.values()):
+        raise ValueError("Click each chart point at least once")
     result = out / "landmarks.geojson"
     result.write_text(
         json.dumps(doc, ensure_ascii=False, indent=2, allow_nan=False) + "\n"

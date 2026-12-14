@@ -31,6 +31,7 @@ class Settings:
     range_m: float = 300
     range_scale: float = 1.0
     sources: dict = field(default_factory=dict)
+    landmark_heading: bool = True
 
     @classmethod
     def load(cls, path: Path):
@@ -40,6 +41,8 @@ class Settings:
         return cfg
 
     def __post_init__(self):
+        if not isinstance(self.landmark_heading, bool):
+            raise ValueError("landmark_heading must be a boolean")
         if not isinstance(self.sources, dict) or len(self.offset_frd_m) != 3:
             raise ValueError("Invalid sources or camera offset")
         for k, v in vars(self).items():

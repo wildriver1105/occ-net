@@ -43,7 +43,7 @@ def replay_cmd(
         None,
         exists=True,
         dir_okay=False,
-        help="Verified chart landmarks GeoJSON and local reference photos",
+        help="Verified chart GeoJSON. Omit photos for automatic keypoint detection",
     ),
     landmark_profile: Path | None = typer.Option(
         None, help="Read and update the validated optical range scale"

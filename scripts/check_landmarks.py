@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from occnet.route.navigation import coordinates, ecef, number, read_csv
+from occnet.route.navigation import coordinates, delta, ecef, number, read_csv
 from occnet.route.replay import stats
 
 
@@ -18,6 +18,7 @@ def check(folder, truth, first=0):
             raise ValueError("Invalid or duplicate reference frame")
         reference[i] = row
     raw, adjusted, ranges, scaled = [], [], [], []
+    heading, corrected = [], []
     with (folder / "landmarks.jsonl").open() as stream:
         for line in stream:
             frame = json.loads(line)
@@ -28,6 +29,11 @@ def check(folder, truth, first=0):
             xyz = ecef(coordinates(target))
             for key, dest in (("raw", raw), ("pose", adjusted)):
                 dest.append(float(np.linalg.norm(ecef(coordinates(frame[key])) - xyz)))
+            if target.get("heading_deg"):
+                for key, dest in (("raw", heading), ("pose", corrected)):
+                    dest.append(
+                        abs(delta(frame[key]["heading"], number(target["heading_deg"])))
+                    )
             for name, hit in frame["observations"].items():
                 if hit["status"] != "confirmed" or not target.get(name):
                     continue
@@ -41,6 +47,7 @@ def check(folder, truth, first=0):
     return dict(
         first=first,
         reference_frames=sum(i >= first for i in reference),
+        heading_deg=dict(raw=stats(heading), corrected=stats(corrected)),
         position_m=dict(raw=stats(raw), corrected=stats(adjusted)),
         range_m=dict(raw=stats(ranges), corrected=stats(scaled)),
     )

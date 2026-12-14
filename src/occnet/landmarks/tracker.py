@@ -11,7 +11,8 @@ import numpy as np
 
 from ..route.navigation import Unavailable, number
 from ..route.projection import View
-from .calibration import errors, fit, measure
+from .calibration import errors, fit, measure, geometry, rotated
+from .association import associate
 from .catalog import catalog, match
 
 
@@ -41,6 +42,16 @@ class Tracker:
                 )
             )
         )
+        self.automatic = {name: m for name, m in self.marks.items() if not m.templates}
+        self.detector = None
+        if self.automatic:
+            from .detector import Detector
+
+            self.detector = Detector()
+            self.signature.update(
+                network_sha256=self.detector.sha256,
+                estimate_heading=cfg.landmark_heading,
+            )
         scale = cfg.range_scale
         if profile and profile.exists():
             state = json.loads(profile.read_text())
@@ -67,6 +78,7 @@ class Tracker:
 
     def reset(self):
         self.active[:] = [0, 0, self.validated_scale]
+        self.heading = 0.0
         self.tracks = {}
         self.window = []
         self.last_support = None
@@ -81,14 +93,26 @@ class Tracker:
     def detect(self, img, view, t):
         rows = {}
         candidates = {}
+        self.detections = []
+        if self.detector:
+            lantern_rows = []
+            for mark in self.automatic.values():
+                if mark.kind == "lighthouse":
+                    _, v = view.marker(mark.lat, mark.lon, mark.height)
+                    if np.isfinite(v):
+                        lantern_rows.append(v)
+            self.detections = self.detector.predict(img, lantern_rows)
+            rows, candidates = associate(view, self.automatic, self.detections, t)
         for name, mark in self.marks.items():
+            if not mark.templates:
+                continue
             uv = view.marker(mark.lat, mark.lon, mark.height)
             if not np.isfinite(uv).all():
                 continue
             hit, status = match(
                 img, mark.templates, uv, min(140, max(48, self.cam.width // 9))
             )
-            rows[name] = dict(predicted=uv.tolist(), status=status)
+            rows[name] = dict(predicted=uv.tolist(), status=status, source="photo")
             if hit:
                 candidates[name] = hit
         seen = {}
@@ -113,9 +137,11 @@ class Tracker:
             seen[name] = offset, count
             raw = np.array([0.0, 0.0, self.cfg.range_scale])
             before, r0 = errors([sample], raw)
-            after, r1 = errors([sample], self.active)
+            params = np.r_[self.active, self.heading]
+            after, r1 = errors([sample], params)
+            rays, expected = geometry([sample], params)
             mark = self.marks[name]
-            ne = view.eye[:2] + self.active[:2] + sample.measured * self.active[2]
+            ne = rotated(view.eye[:2], self.heading) + self.active[:2] + rays[0]
             lat, lon = view.local.latlon(ne)
             row.update(
                 chart_lat=mark.lat,
@@ -130,7 +156,7 @@ class Tracker:
                 error_m=float(after[0]),
                 raw_range_error_m=float(r0[0]),
                 range_error_m=float(r1[0]),
-                chart_range_m=float(np.linalg.norm(sample.chart - self.active[:2])),
+                chart_range_m=float(np.linalg.norm(expected[0])),
                 measured_range_m=float(
                     np.linalg.norm(sample.measured) * self.active[2]
                 ),
@@ -151,13 +177,22 @@ class Tracker:
         self.window.extend(samples)
         if t - self.window[0].t < 6:
             return
-        report = fit(self.window, self.active, self.cfg.range_scale)
+        params = self.active
+        if (
+            self.detector
+            and self.cfg.landmark_heading
+            and (self.heading or len({s.name for s in self.window}) >= 3)
+        ):
+            params = np.r_[self.active, self.heading]
+        report = fit(self.window, params, self.cfg.range_scale)
         self.window = []
         self.decisions[report["status"]] += 1
         if report["status"] in ("accepted", "stable"):
             self.last_checked = t
             if report["status"] == "accepted":
-                self.active[:] = report["next"]
+                self.active[:] = report["next"][:3]
+                if len(params) == 4:
+                    self.heading = report["next"][3]
             proposed = report["proposal"][2]
             # Only persist scale after two separate, agreeing validation windows.
             if self.prior_scale is not None and abs(proposed - self.prior_scale) < 0.02:
@@ -195,9 +230,11 @@ class Tracker:
         raw = View(pose, self.cam, settings)
         rows, samples = self.detect(img, raw, t)
         corrected = pose
-        if np.any(self.active[:2]):
+        if np.any(self.active[:2]) or self.heading:
             lat, lon = raw.local.latlon(self.active[:2])
-            corrected = replace(pose, lat=lat, lon=lon)
+            corrected = replace(
+                pose, lat=lat, lon=lon, heading=(pose.heading + self.heading) % 360
+            )
         view = View(corrected, self.cam, settings)
         for name, row in rows.items():
             if row["status"] != "confirmed":
@@ -233,14 +270,15 @@ class Tracker:
         applied = self.active.tolist()
         self.readout = dict(
             matches=len(samples),
+            heading_delta_deg=float(self.heading),
             north_m=applied[0],
             east_m=applied[1],
             scale=applied[2],
         )
-        mode = "ADJUSTED" if np.any(self.active[:2]) else "GNSS"
+        mode = "ADJUSTED" if np.any(self.active[:2]) or self.heading else "GNSS"
         text = (
             f"REF {len(samples)}   {mode}   N {applied[0]:+.1f}   E {applied[1]:+.1f} m"
-            f"   RANGE x{applied[2]:.3f}"
+            f"   RANGE x{applied[2]:.3f}   HDG {self.heading:+.2f} deg"
         )
         size = max(0.35, min(0.85, self.cam.width / 1350))
         for color, width in (((24, 25, 30), 4), ((90, 226, 255), 1)):
@@ -264,6 +302,11 @@ class Tracker:
                     raw=asdict(pose),
                     pose=asdict(corrected),
                     applied=applied,
+                    heading_delta_deg=self.readout["heading_delta_deg"],
+                    detections=[
+                        dict(kind=d.kind, pixel=d.pixel.tolist(), score=d.score)
+                        for d in self.detections
+                    ],
                     observations=rows,
                     decision=decision,
                 )

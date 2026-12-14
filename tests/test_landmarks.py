@@ -180,3 +180,92 @@ class LandmarkTests(unittest.TestCase):
         )
         items, _ = catalog(output)
         self.assertEqual(len(items["B1"].templates), 14)
+
+    def test_association_uses_true_heading_and_mutual_uniqueness(self):
+        from occnet.landmarks.association import associate
+        from occnet.landmarks.detector import Detection
+
+        pose = replace(self.pose, heading=359.0)
+        cfg = Settings(height_m=5, hfov_deg=70)
+        view = View(pose, self.cam, cfg)
+        mark = Landmark(
+            "A", "lighthouse", *view.local.latlon(np.array([40.0, -0.4])), 13, 0.2, []
+        )
+        pixel = view.project(np.array([[40.0, 0.4, -13.0]]))[0]
+        hit = Detection("lighthouse", pixel, 0.9)
+        rows, matches = associate(view, {"A": mark}, [hit], 1)
+        self.assertIn("A", matches)
+        self.assertAlmostEqual(rows["A"]["bearing_error_deg"], 1.146, places=2)
+        for confusing in (
+            [hit, replace(hit, pixel=pixel + [3, 0])],
+            [replace(hit, kind="breakwater_end")],
+            [replace(hit, pixel=pixel + [165, 0])],
+            [],
+        ):
+            self.assertFalse(associate(view, {"A": mark}, confusing, 1)[1])
+        rows, matches = associate(
+            view, {"A": mark, "B": replace(mark, name="B")}, [hit], 1
+        )
+        self.assertFalse(matches)
+        self.assertEqual(rows["B"]["status"], "ambiguous")
+        wrong_heading = View(replace(pose, heading=24), self.cam, cfg)
+        self.assertFalse(associate(wrong_heading, {"A": mark}, [hit], 1)[1])
+
+    def test_joint_heading_rotates_lever_and_limits_step(self):
+        samples = self.samples()
+        initial = np.array([0.0, 0.0, 1.0, 0.0])
+        angle = np.radians(-2.1)
+        rotation = np.array(
+            [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        )
+        for s in samples:
+            s.lever = (2.0, -1.0)
+            s.chart = rotation @ (s.measured * 1.05 + s.lever) - s.lever + [2, -1]
+        result = fit(samples, initial, 1)
+        self.assertEqual(result["status"], "accepted")
+        np.testing.assert_allclose(result["proposal"], [2, -1, 1.05, -2.1], atol=1e-6)
+        self.assertLessEqual(abs(result["next"][3]), 0.8)
+        self.assertLess(result["bearing_after_deg"], result["bearing_before_deg"])
+        two = [s for s in samples if s.name != "12"]
+        self.assertEqual(
+            fit(two, initial, 1)["status"], "insufficient_heading_geometry"
+        )
+        for s in samples:
+            s.chart = rotation @ rotation @ (s.measured + s.lever) - s.lever
+        self.assertEqual(fit(samples, initial, 1)["status"], "outside_limits")
+
+    def test_subquarter_degree_offset_does_not_rotate_heading(self):
+        samples = self.samples()
+        for s in samples:
+            s.chart += np.array([-s.measured[1], s.measured[0]]) * 0.002
+        report = fit(samples, np.array([0.0, 0.0, 1.0, 0.0]), 1.0)
+        self.assertEqual(report["status"], "accepted")
+        self.assertEqual(report["next"][3], 0.0)
+
+    def test_no_photos_real_network_from_video(self):
+        import cv2
+        from occnet.route.navigation import Timeline
+
+        make(self.demo, seconds=8, automatic=True, heading_bias=2)
+        self.assertFalse(list(self.demo.glob("*.png")))
+        cfg = Settings.load(self.demo / "camera.yaml")
+        tracker = Tracker(self.chart, None, self.path, "bow", cfg, cfg.camera(640, 360))
+        self.addCleanup(tracker.finish)
+        timeline = Timeline(self.demo / "sensor.csv", cfg)
+        cap = cv2.VideoCapture(str(self.demo / "input.mp4"))
+        self.addCleanup(cap.release)
+        for i in range(33):
+            ok, img = cap.read()
+            self.assertTrue(ok)
+            if i % 2 == 0:
+                t = i / 4
+                raw = timeline.pose(t)
+                pose, view = tracker.process(img, i, t, raw)
+        self.assertEqual(tracker.readout["matches"], 3)
+        self.assertGreater(view.range_scale, 1)
+        self.assertLess(pose.heading, raw.heading)
+        self.assertLessEqual(raw.heading - pose.heading, 0.800001)
+        self.assertIn("network_sha256", tracker.signature)
+        tracker.missing(33, 8.25, "no_fix")
+        self.assertEqual(tracker.heading, 0)
+        self.assertFalse(tracker.detector.predict(np.zeros_like(img)))

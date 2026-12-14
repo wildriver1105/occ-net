@@ -16,6 +16,7 @@ class Sample:
     chart: np.ndarray  # chart point relative to the raw camera position
     sigma: float
     origin: np.ndarray
+    lever: tuple = (0.0, 0.0)  # horizontal GNSS-to-camera offset before yaw correction
 
 
 def measure(view, mark, point, t):
@@ -45,17 +46,45 @@ def measure(view, mark, point, t):
         chart,
         np.hypot(mark.accuracy, sensitivity),
         view.local.origin,
+        tuple(view.eye[:2]),
+    )
+
+
+def rotated(ne, deg):
+    a = np.radians(deg)
+    c, s = np.cos(a), np.sin(a)
+    return ne @ np.array([[c, s], [-s, c]])
+
+
+def relative(measured, chart, lever, x):
+    """Rotate the camera ray and GNSS lever arm together about the antenna."""
+    angle = x[3] if len(x) == 4 else 0.0
+    return rotated(measured * x[2], angle), chart - x[:2] + lever - rotated(
+        lever, angle
+    )
+
+
+def geometry(samples, params):
+    return relative(
+        np.array([s.measured for s in samples]),
+        np.array([s.chart for s in samples]),
+        np.array([s.lever for s in samples]),
+        params,
     )
 
 
 def errors(samples, params):
-    """Horizontal landmark error and absolute radial discrepancy in metres."""
-    measured = np.array([s.measured for s in samples]) * params[2]
-    chart = np.array([s.chart for s in samples]) - params[:2]
+    measured, chart = geometry(samples, params)
     return (
         np.linalg.norm(measured - chart, axis=1),
         np.abs(np.linalg.norm(measured, axis=1) - np.linalg.norm(chart, axis=1)),
     )
+
+
+def angular_errors(samples, params):
+    measured, chart = geometry(samples, params)
+    cross = measured[:, 0] * chart[:, 1] - measured[:, 1] * chart[:, 0]
+    return np.abs(np.degrees(np.arctan2(cross, (measured * chart).sum(axis=1))))
 
 
 def fit(samples, current, baseline):
@@ -92,22 +121,51 @@ def fit(samples, current, baseline):
         return dict(status="poor_geometry")
     sigma = np.maximum(0.25, [s.sigma for s in train])
 
+    lever = np.array([s.lever for s in train])
+    joint = len(current) == 4
+    # Two unknown correspondences can fit a similarity transform exactly.
+    # Require a third independent anchor for an effective yaw update.
+    if joint and (len(ids) < 3 or np.linalg.norm(np.ptp(bearings, axis=0)) < 0.45):
+        return dict(status="insufficient_heading_geometry")
+
     def residual(x):
-        return ((vectors * x[2] + x[:2] - chart) / sigma[:, None]).ravel()
+        rays, expected = relative(vectors, chart, lever, x)
+        if not joint:
+            return ((rays - expected) / sigma[:, None]).ravel()
+        unit = rays / np.maximum(1.0e-6, np.linalg.norm(rays, axis=1, keepdims=True))
+        diff = rays - expected
+        radial = (diff * unit).sum(axis=1) / sigma
+        across = (diff[:, 0] * unit[:, 1] - diff[:, 1] * unit[:, 0]) / np.maximum(
+            0.35, sigma * 0.65
+        )
+        return np.r_[radial, across]
 
     result = least_squares(residual, current, loss="soft_l1")
     target = result.x
+    if joint and result.success and abs(target[3]) < 0.25:
+        # Subpixel anchor jitter alone can resemble a small turn. Refit the
+        # translation and scale with zero yaw rather than baking it into heading.
+        result = least_squares(
+            lambda p: residual(np.r_[p, 0.0]), current[:3], loss="soft_l1"
+        )
+        target = np.r_[result.x, 0.0]
     if (
         not result.success
         or not np.isfinite(target).all()
         or np.linalg.norm(target[:2]) > 8
+        or (joint and abs(target[3]) > 4)
         or abs(target[2] - baseline) > 0.12
         or not 0.75 <= target[2] <= 1.25
     ):
         return dict(status="outside_limits")
     # Limit the applied step as well as the total change from installation settings.
     step = target - current
-    trial = current + step / max(1.0, np.linalg.norm(step[:2]), abs(step[2]) / 0.02)
+    trial = current + step / max(
+        1.0,
+        np.linalg.norm(step[:2]),
+        abs(step[2]) / 0.02,
+        abs(step[3]) / 0.8 if joint else 0,
+    )
     before, radial = errors(test, current)
     after, radial_after = errors(test, trial)
     full, _ = errors(test, target)
@@ -123,6 +181,11 @@ def fit(samples, current, baseline):
         range_before_m=float(np.median(radial)),
         range_after_m=float(np.median(radial_after)),
     )
+    if joint:
+        old = np.median(angular_errors(test, current))
+        new = np.median(angular_errors(test, trial))
+        report.update(bearing_before_deg=float(old), bearing_after_deg=float(new))
+        # A consistent existing solution may remain valid even if a trial is worse.
     # A wrong association must not be hidden by the other targets.
     worse = False
     for name in sorted({s.name for s in test}):
@@ -138,11 +201,13 @@ def fit(samples, current, baseline):
     if (
         np.linalg.norm(step[:2]) < 0.4
         and abs(step[2]) < 0.01
+        and (not joint or (abs(step[3]) < 0.4 and old < 0.5))
         and np.median(before) < 1.0
     ):
         report.update(status="stable")
     elif (
         np.median(after) + 0.05 < np.median(before)
+        and (not joint or new <= old + 0.03)
         and np.median(radial_after) <= np.median(radial) + 0.02
         and np.percentile(after, 95) <= np.percentile(before, 95)
     ):

@@ -4,7 +4,6 @@ import csv
 import json
 import math
 from pathlib import Path
-import sys
 
 import cv2
 import numpy as np
@@ -44,7 +43,7 @@ def patch(name):
     return p, [17, 12]
 
 
-def make(root, seconds=32):
+def make(root, seconds=32, *, automatic=False, heading_bias=0.0):
     root.mkdir(parents=True, exist_ok=False)
     origin = Local(35, 129)
     f = 460
@@ -56,7 +55,8 @@ def make(root, seconds=32):
     for name, n, e, h in POINTS:
         p, anchor = patch(name)
         patches[name] = (p, anchor)
-        cv2.imwrite(str(root / f"{name}.png"), p)
+        if not automatic:
+            cv2.imwrite(str(root / f"{name}.png"), p)
         lat, lon = origin.latlon(np.array([n, e]))
         props = dict(
             id=name,
@@ -66,6 +66,8 @@ def make(root, seconds=32):
             height_m=h,
             templates=[dict(image=f"{name}.png", box=[0, 0, 35, 45], anchor=anchor)],
         )
+        if automatic:
+            del props["templates"]
         features.append(
             dict(
                 type="Feature",
@@ -97,7 +99,7 @@ def make(root, seconds=32):
                 "timestamp lat lon heading_deg ref pitch_deg roll_deg fix".split()
             )
             actual = csv.writer(truth)
-            actual.writerow("frame lat lon L1 B1 L2".split())
+            actual.writerow("frame lat lon heading_deg L1 B1 L2".split())
             y, x = np.indices((360, 640))
             for i in range(seconds * 4 + 1):
                 t = i / 4
@@ -111,7 +113,7 @@ def make(root, seconds=32):
                     [
                         t,
                         *origin.latlon(ne + BIAS + rng.normal(0, 0.03, 2)),
-                        yaw % 360,
+                        (yaw + heading_bias) % 360,
                         "True",
                         pitch,
                         roll,
@@ -159,7 +161,7 @@ def make(root, seconds=32):
                     cv2.warpAffine(
                         p, m, (640, 360), dst=frame, borderMode=cv2.BORDER_TRANSPARENT
                     )
-                actual.writerow([i, *origin.latlon(ne), *ranges])
+                actual.writerow([i, *origin.latlon(ne), yaw % 360, *ranges])
                 cv2.putText(
                     frame,
                     "SYNTHETIC    /    CHART TRIAL",
@@ -176,4 +178,11 @@ def make(root, seconds=32):
 
 
 if __name__ == "__main__":
-    make(Path(sys.argv[1]))
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--automatic", action="store_true")
+    parser.add_argument("--heading-bias", type=float, default=0.0)
+    args = parser.parse_args()
+    make(args.root, automatic=args.automatic, heading_bias=args.heading_bias)
