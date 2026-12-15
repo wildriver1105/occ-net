@@ -141,6 +141,16 @@ def optional_measurement(row, key):
         return None
 
 
+SAILING_FIELDS = {
+    "wind": "speed_kn",
+    "stw": "stw_kn",
+    "rudder": "angle_deg",
+    "rudder_load": "load_pct",
+    "wave": "hs_m",
+    "engine": "rpm",
+}
+
+
 class Timeline:
     """Independent channels. Never extrapolate position, heading or attitude."""
 
@@ -150,14 +160,15 @@ class Timeline:
         sources = defaultdict(set)
         for row in messages(path) if rows is None else rows:
             kind = row.get("type", "combined")
-            if kind in ("wind", "stw"):
+            if isinstance(kind, str) and kind in SAILING_FIELDS:
                 if kind in cfg.sources and str(row.get("src")) != str(
                     cfg.sources[kind]
                 ):
                     continue
-                key = "stw" if kind == "stw" else "wind/" + str(row.get("ref"))
-                if key not in (
-                    "stw",
+                key = kind
+                if kind == "wind":
+                    key = "wind/" + str(row.get("ref"))
+                if kind == "wind" and key not in (
                     "wind/True(water)",
                     "wind/True(boat)",
                     "wind/Apparent",
@@ -167,14 +178,22 @@ class Timeline:
                     t = timestamp(row["timestamp"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                speed = optional_measurement(
-                    row, "stw_kn" if kind == "stw" else "speed_kn"
-                )
+                measurement = optional_measurement(row, SAILING_FIELDS[kind])
                 src = str(row.get("src", ""))
+                if kind == "engine":
+                    if "rpm" not in row:
+                        continue
+                    key = f"engine/{src}/{row.get('instance', 0)}"
+                if kind == "rudder" and "angle_deg" not in row:
+                    continue
                 if t in samples[key] and samples[key][t][2] != src:
-                    speed = None
+                    measurement = None
                     src = None
-                samples[key][t] = (speed, optional_measurement(row, "angle_deg"), src)
+                samples[key][t] = (
+                    measurement,
+                    optional_measurement(row, "angle_deg"),
+                    src,
+                )
                 continue
             if kind not in (
                 "position",

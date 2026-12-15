@@ -7,6 +7,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from ipaddress import ip_address
 import json
+from queue import SimpleQueue, Empty
+from uuid import uuid4
 from pathlib import Path
 import threading
 import time
@@ -17,6 +19,7 @@ from . import demo
 from .profile import Profile
 from .engine import Engine
 from .learning import Ledger
+from .reef_trial import Trials
 from .stream import live, replay
 from ..farms.mapper import encode, publish
 from ..farms.stream import connected
@@ -94,6 +97,8 @@ class Dashboard:
         self.stop = threading.Event()
         self.worker = None
         self.mode = "stop"
+        self.actions = SimpleQueue()
+        self.session = None
         self.host = ""
         self.port = 11050
         self.set_state(dict(status="stopped"))
@@ -174,10 +179,48 @@ class Dashboard:
             if mode in ("live", "sensor"):
                 self.host, self.port = host, port
             self.mode = mode
+            self.session = uuid4().hex
+            self.actions = SimpleQueue()
             self.stop.clear()
             self.set_state(dict(status="connecting"))
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
+
+    def reef_action(self, req):
+        """Record a crew observation without reconnecting or commanding equipment."""
+        with self.lock:
+            state = json.loads(self.snapshot())
+            sailing = state.get("sailing")
+            if (
+                self.mode not in ("live", "sensor")
+                or not sailing
+                or req.get("session") != self.session
+                or req.get("revision") != sailing["revision"]
+                or not self.actions.empty()
+            ):
+                raise ValueError("실선 입력과 현재 리핑 상태를 다시 확인하세요.")
+            action = req.get("action")
+            level = req.get("level")
+            if action == "set":
+                if level is not None and (
+                    type(level) is not int or not 0 <= level <= 3
+                ):
+                    raise ValueError("리핑 단계 오류")
+                if sailing["trial"]:
+                    raise ValueError("먼저 진행 중인 비교를 취소하세요.")
+            elif action == "start":
+                if (
+                    sailing["phase"] != "ready"
+                    or sailing["stage"] is None
+                    or sailing["stage"] >= len(self.profile.vessel.reef_kn)
+                ):
+                    raise ValueError("선박 기준과 리핑 전 안정 구간을 확인하세요.")
+            elif action == "finish":
+                if sailing["phase"] != "changing":
+                    raise ValueError("진행 중인 리핑이 없습니다.")
+            elif action != "cancel":
+                raise ValueError("잘못된 리핑 기록 요청")
+            self.actions.put((action, level, sailing["revision"]))
 
     def run(self):
         try:
@@ -212,18 +255,20 @@ class Dashboard:
             )
             with ExitStack() as stack:
                 fp = stack.enter_context((session / "bev.jsonl").open("xb"))
-                if self.landmarks and self.mode in ("live", "replay"):
-                    engine.landmarks = self.landmarks
-                    engine.ledger = stack.enter_context(
-                        closing(
-                            Ledger(
-                                self.out / "zero.sqlite3",
-                                self.profile.vessel.name,
-                                live=self.mode == "live",
-                                voyage=self.voyage_id,
-                            )
+                ledger = stack.enter_context(
+                    closing(
+                        Ledger(
+                            self.out / "zero.sqlite3",
+                            self.profile.vessel.name,
+                            live=self.mode in ("sensor", "live"),
+                            voyage=self.voyage_id,
                         )
                     )
+                )
+                engine.trials = Trials(self.profile, ledger)
+                if self.landmarks and self.mode in ("live", "replay"):
+                    engine.landmarks = self.landmarks
+                    engine.ledger = ledger
                 if self.mode == "replay":
                     with closing(
                         replay(self.profile, self.videos, self.log, self.start)
@@ -254,7 +299,16 @@ class Dashboard:
             self.set_state(dict(status="error", message=str(exc) or type(exc).__name__))
 
     def update(self, engine, frames, timeline, t, fp=None):
-        state = engine.process(frames, timeline, t)
+        try:
+            action = self.actions.get_nowait()
+        except Empty:
+            action = None
+        state = engine.process(frames, timeline, t, action=action)
+        state["session"] = self.session
+        if engine.trials.ledger:
+            state["voyage"] = engine.trials.ledger.voyage
+        if action:
+            state["reef_action"] = action
         state["packets"] = latest(timeline, t)
         if self.mode == "live":
             for name, camera in self.profile.cameras.items():
@@ -319,7 +373,7 @@ def handler(app):
         def do_POST(self):
             if (
                 not self.valid()
-                or self.path != "/control"
+                or self.path not in ("/control", "/reef")
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get_content_type() != "application/json"
             ):
@@ -332,6 +386,9 @@ def handler(app):
                 if not isinstance(req, dict):
                     raise ValueError("Expected settings")
                 encode(req)
+                if self.path == "/reef":
+                    app.reef_action(req)
+                    return self.respond(encode(dict(queued=True)))
                 app.control(req)
                 self.respond(encode(app.info()))
             except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:

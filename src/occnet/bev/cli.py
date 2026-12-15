@@ -63,8 +63,8 @@ def dashboard(
             from ..landmarks.catalog import catalog
 
             catalog(landmarks)
-        if voyage_id is not None and (not voyage_id.strip() or not landmarks or videos):
-            raise ValueError("Use a non-empty --voyage-id with live --landmarks only")
+        if voyage_id is not None and (not voyage_id.strip() or videos):
+            raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
         with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:
             try:

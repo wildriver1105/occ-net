@@ -257,6 +257,41 @@ article canvas {
 #reef {
   clear: both;
 }
+.trial {
+  margin-bottom: 16px;
+  padding: 12px 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.trialBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.trialBar + .trialBar {
+  margin-top: 6px;
+}
+.trialBar strong,
+#trialData {
+  color: var(--ink);
+}
+.trialBar strong {
+  font-size: 15px;
+}
+.trialBar button[hidden] {
+  display: none;
+}
+.trialBar button:disabled {
+  opacity: 0.55;
+}
+#trialHistory,
+#trialChange {
+  color: var(--mint);
+}
+#trialError {
+  color: var(--amber);
+}
 @media (max-width: 850px) {
   .advice {
     grid-template-columns: 1fr;

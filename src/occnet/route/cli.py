@@ -124,6 +124,10 @@ def save_messages(stream, output):
             "mast",
             "wind",
             "stw",
+            "rudder",
+            "rudder_load",
+            "wave",
+            "engine",
             "variation",
         ):
             row["timestamp"] = now

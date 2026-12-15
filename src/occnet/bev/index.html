@@ -75,7 +75,7 @@
           ><span id="learnInfo"></span>
         </div>
         <div>
-          메인 리핑 · 풍속 기준
+          메인 리핑 · 항해 참고
           <select id="reefNow" aria-label="현재 메인 리핑 단계">
             <option value="">현재 단계 선택</option>
             <option value="0">풀 메인</option>
@@ -85,6 +85,21 @@
           </select>
           <b id="reef">대기</b><span id="windInfo"></span>
         </div>
+      </section>
+      <section class="panel trial" aria-label="선박별 리핑 학습">
+        <div class="trialBar">
+          <strong>리핑 전후 비교</strong>
+          <span id="trialData"></span>
+          <span class="push"></span>
+          <button id="trialStart" hidden></button>
+          <button id="trialCancel" hidden>비교 취소</button>
+        </div>
+        <div class="trialBar">
+          <span id="trialStatus"></span>
+          <span id="trialHistory"></span>
+        </div>
+        <div id="trialChange"></div>
+        <div id="trialError" role="alert"></div>
       </section>
       <div class="layout">
         <section class="panel map">

@@ -26,9 +26,16 @@ class Vessel:
     gnss_frd_m: list
     heave_mode: str = "auto"
     reef_kn: list[float] = field(default_factory=list)
+    reef_plan: str = "main"
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if (
+            not isinstance(self.reef_plan, str)
+            or not self.reef_plan.strip()
+            or len(self.reef_plan) > 100
+        ):
+            raise ValueError("리핑 학습용 세일 조합 이름을 확인하세요.")
         if (
             not isinstance(self.reef_kn, list)
             or len(self.reef_kn) > 3

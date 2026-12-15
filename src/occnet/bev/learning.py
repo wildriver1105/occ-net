@@ -13,6 +13,7 @@ import numpy as np
 def fingerprint(profile, name, signature):
     boat = asdict(profile.vessel)
     boat.pop("reef_kn")
+    boat.pop("reef_plan")
     config = dict(
         version=1,
         vessel=boat,
@@ -57,6 +58,9 @@ class Ledger:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS sessions (
               vessel TEXT PRIMARY KEY, voyage TEXT, last_seen REAL);
+            CREATE TABLE IF NOT EXISTS reef_trials (
+              rig TEXT, voyage TEXT, started REAL, finished REAL,
+              stage INTEGER, comparison TEXT, PRIMARY KEY(rig, voyage, started));
             CREATE TABLE IF NOT EXISTS votes (
               rig TEXT, voyage TEXT, revision INTEGER, proposal TEXT,
               result TEXT, created REAL, PRIMARY KEY(rig, voyage));

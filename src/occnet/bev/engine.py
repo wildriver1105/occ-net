@@ -13,6 +13,7 @@ from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
 from .reef import Reef
+from .reef_trial import Trials
 from .zero import Departure, Reference
 
 
@@ -75,6 +76,7 @@ class Engine:
         self.last = {}
         self.motion = Motion()
         self.reef = Reef(profile.vessel.reef_kn or ([16, 22] if demo else []))
+        self.trials = Trials(profile)
         self.departure = {name: Departure() for name in profile.cameras}
         self.landmarks = landmarks
         self.ledger = ledger
@@ -99,7 +101,7 @@ class Engine:
             raise Unavailable("resolution_changed")
         return View(pose, cam, cfg)
 
-    def process(self, frames, timeline, t):
+    def process(self, frames, timeline, t, *, action=None):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
         state = dict(
@@ -111,6 +113,9 @@ class Engine:
             state["reef"] = self.reef.update(timeline, t)
             pose = timeline.pose(t)
         except Unavailable as exc:
+            state["sailing"] = self.trials.update(
+                None, t, None, {}, {}, self.reef.limits, action
+            )
             for name in self.settings:
                 self.missing(name)
             return dict(state, status=str(exc))
@@ -123,6 +128,13 @@ class Engine:
             status="ok",
             heave=heave(timeline, t, vessel),
         )
+        wind = state["reef"]
+        sailing = state["sailing"] = self.trials.update(
+            timeline, t, pose, state["heave"], wind, self.reef.limits, action
+        )
+        target = sailing["learned"].get("level", 0)
+        if target > max(wind.get("level", 0), wind.get("peak_level", 0)):
+            wind.update(status="learned", wind_level=wind["level"], level=target)
         if self.route is not None:
             state["route"] = (origin.ne(self.route) @ body).tolist()
         cells = {}

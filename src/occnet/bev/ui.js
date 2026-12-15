@@ -298,6 +298,7 @@ function motionSource(id, sample) {
       : source[sample.source];
 }
 function advice(cam) {
+  trialView();
   const z = cam?.zero,
     ref = cam?.reference,
     w = state.reef;
@@ -344,6 +345,7 @@ function advice(cam) {
     invalid_wind: "풍속 입력 확인",
     gust: "강풍 감지 · " + w?.peak_level + "단 검토",
     consider: "메인 " + w?.level + "단 리핑 검토",
+    learned: "유사 항차 기준 · " + w?.level + "단 조기 검토",
   };
   const actual = $("reefNow").value;
   const suggested = w?.status === "gust" ? w.peak_level : w?.level;
@@ -356,7 +358,9 @@ function advice(cam) {
     else if (+actual > suggested) message = "설정 기준 이상 리핑 중";
   }
   $("reef").textContent = message;
-  $("reef").dataset.warn = String(["consider", "gust"].includes(w?.status));
+  $("reef").dataset.warn = String(
+    ["consider", "gust", "learned"].includes(w?.status),
+  );
   $("windInfo").textContent =
     w?.wind_kn != null
       ? (state.mode === "demo" ? "시연 · " : "") +
@@ -367,7 +371,147 @@ function advice(cam) {
         " kn"
       : "리핑 단계는 선장이 판단합니다";
 }
-$("reefNow").onchange = () => advice(state.cameras?.[$("camera").value]);
+let recording = false;
+function trialView() {
+  const s = state.sailing,
+    p = s?.point,
+    leg = s?.leg,
+    a = s?.learned;
+  const live = ["live", "sensor"].includes(state.mode);
+  if (live) $("reefNow").value = s?.stage ?? "";
+  $("reefNow").disabled = paused || recording || (live && (!s || !!s.trial));
+  const start = $("trialStart"),
+    cancel = $("trialCancel");
+  start.hidden = !live || !s || (!!s.trial && s.phase !== "changing");
+  cancel.hidden = !live || !s?.trial;
+  const active = s?.phase === "changing";
+  const canStart =
+    s?.phase === "ready" &&
+    s.stage != null &&
+    s.stage < state.vessel.reef_kn.length;
+  start.disabled = paused || recording || (!active && !canStart);
+  cancel.disabled = paused || recording;
+  start.textContent = active
+    ? s.trial.stage + "단 완료 기록"
+    : "리핑 시작 기록";
+  const load = p?.helm_kind === "rudder_load";
+  const waves = { wave: "유의파고", heave: "상하 변동", pitch: "피치 변동" };
+  const wave = p?.sea === "wave" ? p.waves : leg?.waves;
+  $("trialData").textContent = p
+    ? [
+        "힐 " + fmt(p.heel) + "°",
+        (load ? "러더 부하 " : "러더 각도 ") + fmt(p.helm) + (load ? "%" : "°"),
+        "진풍각 " + fmt(p.twa) + "°",
+        "진풍향 " + fmt(p.twd) + "°",
+        waves[p.sea] + " " + fmt(wave, 2) + (p.sea === "pitch" ? "°" : " m"),
+        "대수속력 " + fmt(p.stw, 2) + " kn",
+        "VMG " + fmt(p.vmg, 2) + " kn",
+      ].join("　")
+    : "";
+  const phases = {
+    pose: "위치·자세 대기",
+    wind: "풍속·풍각 확인",
+    water_wind: "대수 기준 풍향 대기",
+    "missing_wind/Apparent": "겉보기바람 대기",
+    missing_stw: "대수속력 대기",
+    invalid_stw: "대수속력 확인",
+    slow: "저속 구간 제외",
+    missing_rudder: "러더 각도 또는 부하 대기",
+    invalid_rudder: "러더 입력 확인",
+    invalid_rudder_load: "러더 부하 확인",
+    invalid_wave: "파고 확인",
+    engine: "엔진 사용 구간 제외",
+    unstable: "코스·바람 안정 대기",
+    tack: "택과 풍각 확인",
+    source_change: "센서 변경 · 다시 수집 중",
+    changing: "리핑 후 완료를 기록하세요",
+    settling: "리핑 후 45초 안정 대기",
+    after: "리핑 후 구간 수집 중",
+    collecting: "리핑 전 구간 수집 중",
+    ready: "비교 준비 완료",
+    conditions: "전후 조건 불일치",
+    timeout: "비교 시간 초과",
+    gap: "입력 중단",
+  };
+  let status = phases[s?.phase] ?? "센서 대기";
+  if (s && ["collecting", "after"].includes(s.phase))
+    status += " · " + s.samples + "개 표본";
+  if (live && s && !s.trial && s.stage == null)
+    status = "순수 세일링 중에만 현재 단계를 선택하세요 · " + status;
+  $("trialStatus").textContent = live
+    ? status
+    : state.mode === "demo"
+      ? "합성 시연 · 학습 제외"
+      : "읽기 전용";
+  $("trialHistory").textContent =
+    live && a
+      ? "이전 " +
+        s.history +
+        "건 · 이번 연결 " +
+        s.saved +
+        "건 · 유사 " +
+        a.voyages +
+        "항차 중 개선 " +
+        a.positive +
+        "회" +
+        (a.trigger_kn != null
+          ? " · 검토 기준 " + fmt(a.trigger_kn) + " kn"
+          : "")
+      : "";
+  const changes = s?.last?.changes ?? a?.changes;
+  const signed = (x) => (x > 0 ? "+" : "") + fmt(x, 2);
+  $("trialChange").textContent = changes
+    ? (s.last?.changes
+        ? s.last.benefit
+          ? "직전 비교 · 개선"
+          : "직전 비교 · 개선 불확실"
+        : "유사 항차 중앙값") +
+      "　힐 " +
+      signed(changes.heel) +
+      "° · 러더 " +
+      signed(changes.helm) +
+      ((s.last?.before?.helm_kind ?? p?.helm_kind) === "rudder_load"
+        ? "%p"
+        : "°") +
+      " · 선속 " +
+      signed(changes.stw) +
+      " kn · VMG " +
+      signed(changes.vmg) +
+      " kn"
+    : s?.last
+      ? "비교 제외 · " + (phases[s.last.status] ?? s.last.status)
+      : "";
+}
+async function recordReef(action, level) {
+  if (recording || paused || !state.sailing) return;
+  recording = true;
+  $("trialError").textContent = "";
+  try {
+    const res = await fetch("/reef", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        level,
+        session: state.session,
+        revision: state.sailing.revision,
+      }),
+    });
+    if (!res.ok) throw Error((await res.json()).error);
+  } catch (err) {
+    $("trialError").textContent = err.message;
+  } finally {
+    recording = false;
+  }
+}
+$("reefNow").onchange = () => {
+  if (["live", "sensor"].includes(state.mode))
+    recordReef("set", $("reefNow").value === "" ? null : +$("reefNow").value);
+  else advice(state.cameras?.[$("camera").value]);
+};
+$("trialStart").onclick = () =>
+  recordReef(state.sailing?.phase === "changing" ? "finish" : "start");
+$("trialCancel").onclick = () => recordReef("cancel");
 function camera() {
   let cam = state.cameras?.[$("camera").value];
   advice(cam);
@@ -516,6 +660,7 @@ function render(s) {
 }
 function config(data) {
   info = data;
+  $("trialError").textContent = "";
   $("reefNow").value = "";
   $("vessel").textContent = info.profile.vessel.name;
   let choice = $("camera").value;
@@ -640,6 +785,13 @@ function profile() {
     v.reef_kn = reefs.value.trim() ? reefs.value.split(",").map(Number) : [];
   };
   line("선박 매뉴얼의 진풍속 기준만 입력하세요. 비우면 실선 추천을 끕니다.");
+  field(
+    "리핑 학습용 세일 조합 이름",
+    v,
+    "reef_plan",
+    "text",
+  ).parentNode.className = "wide";
+  line("메인이나 앞돛 조합이 바뀌면 새 이름을 사용하세요.");
   choice("선체 상하 변위", v, "heave_mode", {
     auto: "자동 · 변위 센서 또는 고정 RTK",
     direct: "변위 센서만",

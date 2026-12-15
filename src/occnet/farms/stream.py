@@ -48,6 +48,10 @@ class Receiver:
                         "cogsog",
                         "wind",
                         "stw",
+                        "rudder",
+                        "rudder_load",
+                        "wave",
+                        "engine",
                         "depth",
                     ):
                         continue

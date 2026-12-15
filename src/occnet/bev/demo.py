@@ -65,6 +65,13 @@ def render(view, t):
 
 def simulated(profile, t):
     rows = [sample(t + i / 10) for i in range(-2, 3)]
+    rows.extend(
+        [
+            dict(type="stw", timestamp=t, stw_kn=6.4 + 0.4 * math.sin(t / 8)),
+            dict(type="rudder", timestamp=t, angle_deg=4 + 2 * math.sin(t / 3)),
+            dict(type="wave", timestamp=t, hs_m=0.8 + 0.15 * math.cos(t / 10)),
+        ]
+    )
     for i in range(24):
         stamp = t - i / 2
         rows.append(
