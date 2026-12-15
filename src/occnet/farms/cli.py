@@ -124,7 +124,8 @@ def map_farms(
     torch.set_num_threads(4)
     cv2.setNumThreads(1)
     try:
-        cfg = Settings.load(config)
+        cfg = Settings.load(config, camera)
+        offset_s += cfg.offset_s
         limits = Limits(
             baseline_m=baseline_m, range_m=range_m, ttl_s=ttl_s, link_m=link_m
         )

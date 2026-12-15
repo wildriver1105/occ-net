@@ -42,6 +42,11 @@ class Receiver:
                         "heading",
                         "attitude",
                         "variation",
+                        "rot",
+                        "cogsog",
+                        "wind",
+                        "stw",
+                        "depth",
                     ):
                         continue
                     row["timestamp"] = t

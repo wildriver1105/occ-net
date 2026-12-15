@@ -38,6 +38,7 @@ class Tracker:
                         cfg.pitch_deg,
                         cfg.roll_deg,
                         cfg.range_scale,
+                        *([cfg.gnss_frd_m] if cfg.gnss_frd_m is not None else []),
                     ],
                 )
             )

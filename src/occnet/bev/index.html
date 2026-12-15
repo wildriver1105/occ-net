@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>OCC-Net · 선박 관측</title>
+    <link rel="stylesheet" href="/ui.css" />
+    <script src="/ui.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap toolbar">
+        <div class="brand">
+          <svg viewBox="0 0 40 40" width="37" aria-hidden="true">
+            <path
+              fill="#54e0cd"
+              d="M20 2 3 28l17-4zM23 8v16l14 4zM2 31h36l-7 5H10z"
+            /></svg
+          >OCC<span>NET</span>
+        </div>
+        <b id="vessel"></b>
+        <div class="push"></div>
+        <strong id="mode"></strong>
+        <button id="connect">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M2 8q10-10 20 0M5 12q7-7 14 0M8 16q4-4 8 0M12 20h.1"
+            /></svg
+          >입력 연결
+        </button>
+        <button id="settings">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 6h6m4 0h8M3 18h10m4 0h4M3 12h2m4 0h12" />
+            <circle cx="11" cy="6" r="2" />
+            <circle cx="7" cy="12" r="2" />
+            <circle cx="15" cy="18" r="2" /></svg
+          >3D 선박 설정
+        </button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="bar">
+        <h1>주변 관측</h1>
+        <div id="status" role="status"></div>
+        <span class="push"></span><span id="clock"></span>
+        <button id="pause">표시 일시정지</button>
+      </div>
+      <section class="metrics" aria-label="실시간 자세">
+        <article>
+          <div>선수 방위 <small>HDG · 진북</small></div>
+          <output id="hdg">—</output
+          ><canvas id="compass" aria-label="방위계"></canvas>
+        </article>
+        <article>
+          <div>좌우 기울기 <small>ROLL</small></div>
+          <output id="roll">—</output
+          ><canvas id="rc" aria-label="롤 변화"></canvas>
+        </article>
+        <article>
+          <div>상하 기울기 <small>PITCH</small></div>
+          <output id="pitch">—</output
+          ><canvas id="pc" aria-label="피치 변화"></canvas>
+        </article>
+        <article>
+          <div>선체 중심 <small>WGS84</small></div>
+          <div id="position">—</div>
+        </article>
+      </section>
+      <div class="layout">
+        <section class="panel map">
+          <div class="bar">
+            <h2>선박 중심 지도 <small>BEV</small></h2>
+            <span class="push"></span
+            ><label
+              >반경
+              <select id="range">
+                <option>25 m</option>
+                <option selected>50 m</option>
+                <option>100 m</option>
+                <option>150 m</option>
+              </select></label
+            >
+          </div>
+          <div class="plot">
+            <canvas
+              id="map"
+              aria-label="선수 방향이 위인 수면 관측 지도"
+            ></canvas>
+            <span class="maptext" id="maptext">선수 위</span
+            ><span class="maptext" id="mouse"></span>
+          </div>
+          <div class="legend">
+            <label><input id="fov" type="checkbox" checked />시야 추정</label
+            ><label
+              ><input id="marks" type="checkbox" checked />부표
+              <b id="count"></b></label
+            ><label><input id="area" type="checkbox" checked />밀집 후보</label
+            ><label><input id="plan" type="checkbox" checked />계획선</label>
+          </div>
+        </section>
+        <aside>
+          <section class="panel">
+            <div class="bar">
+              <h2>카메라</h2>
+              <select aria-label="카메라 선택" id="camera"></select
+              ><span class="push"></span
+              ><button id="level" aria-pressed="true">수평 보정 켬</button>
+            </div>
+            <div class="video">
+              <img id="image" alt="선택한 카메라 화면" hidden /><span id="empty"
+                >영상 대기 중</span
+              >
+            </div>
+            <div class="readouts">
+              <div>수면 위 높이<b id="height">—</b></div>
+              <div>광축 방위<b id="yaw">—</b></div>
+              <div>렌즈<b id="lens">—</b></div>
+            </div>
+          </section>
+          <section class="panel feed">
+            <div class="bar">
+              <h2>센서 수신</h2>
+              <span class="push"></span><small id="source"></small>
+            </div>
+            <div id="packets"></div>
+          </section>
+        </aside>
+      </div>
+      <footer>
+        관측·검증 전용　/　표시가 없는 곳은 미확인 영역입니다.　/　조타 명령을
+        전송하지 않습니다.
+      </footer>
+    </main>
+    <dialog id="dialog">
+      <form id="form">
+        <div class="bar">
+          <h2 id="title"></h2>
+          <span class="push"></span
+          ><button id="close" type="button" aria-label="닫기">닫기</button>
+        </div>
+        <div class="columns">
+          <div id="model" hidden>
+            <div class="bar">
+              <select id="mount" aria-label="배치할 카메라"></select
+              ><button id="orbit" type="button">입체</button
+              ><button id="top" type="button">위</button
+              ><button id="side" type="button">옆</button>
+            </div>
+            <canvas
+              id="scene"
+              aria-label="선박과 카메라 설치 모형. 아래 수치 입력으로도 변경 가능합니다."
+            ></canvas>
+            <div class="bar">
+              <label><input type="checkbox" id="heel" /> 수신 자세 반영</label
+              ><span class="push"></span><small id="degrees"></small>
+            </div>
+            <div id="measure"></div>
+            <p>
+              빈 곳을 끌어 회전합니다. 위에서 보면 카메라의 수평 위치를, 옆에서
+              보면 높이를 끌어 바꿀 수 있습니다. 수신 자세를 적용하면 수치로만
+              편집할 수 있습니다.
+            </p>
+            <div id="sliders"></div>
+          </div>
+          <div id="fields"></div>
+        </div>
+        <div id="error" role="alert"></div>
+        <div class="bar">
+          <button type="button" id="stop">수신 중지</button
+          ><span class="push"></span
+          ><button class="primary" id="submit"></button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

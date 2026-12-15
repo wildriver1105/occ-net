@@ -1,0 +1,150 @@
+"""Vessel frame origin at the hull midpoint on the nominal water plane."""
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from ..geometry import CameraModel
+from ..route.projection import Settings, pixel_rays
+
+
+def vector(x):
+    if np.shape(x) != (3,) or not np.isfinite(x).all():
+        raise ValueError("Expected three finite forward / starboard / down coordinates")
+    return np.array(x, dtype=float)
+
+
+@dataclass
+class Vessel:
+    name: str
+    length_m: float
+    beam_m: float
+    draft_m: float
+    gnss_frd_m: list
+
+    def __post_init__(self):
+        vector(self.gnss_frd_m)
+        if (
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or not all(
+                math.isfinite(v) and 0 < v < 500
+                for v in (self.length_m, self.beam_m, self.draft_m)
+            )
+        ):
+            raise ValueError("Check vessel name, length, beam and draft")
+
+
+@dataclass
+class Camera:
+    position_frd_m: list
+    yaw_deg: float
+    pitch_deg: float
+    roll_deg: float
+    hfov_deg: float | None = None
+    intrinsics: str | None = None
+    offset_s: float = 0.0
+    device: int | None = None
+    range_scale: float = 1.0
+
+    def __post_init__(self):
+        if self.device is not None and (
+            type(self.device) is not int or self.device < 0
+        ):
+            raise ValueError("Invalid device index")
+        if (
+            not -3 <= self.offset_s <= 3
+            or not -90 <= self.pitch_deg <= 90
+            or not -360 <= self.yaw_deg <= 360
+            or not -180 <= self.roll_deg <= 180
+        ):
+            raise ValueError("Check camera angles and clock offset")
+
+
+@dataclass
+class Profile:
+    vessel: Vessel
+    cameras: dict[str, Camera]
+    sensors: dict = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path):
+        return cls.parse(yaml.safe_load(path.read_text()), path.parent)
+
+    @classmethod
+    def parse(cls, raw, folder=Path(".")):
+        if not isinstance(raw, dict) or set(raw) - {"vessel", "cameras", "sensors"}:
+            raise ValueError("Expected vessel, cameras and sensors")
+        cameras = raw["cameras"]
+        sensors = raw.get("sensors", {})
+        if not isinstance(sensors, dict) or set(sensors) - {
+            "sources",
+            "variation_deg",
+            "variation_ttl_s",
+            "max_gap_s",
+            "attitude_gap_s",
+            "fix_ttl_s",
+            "gps_noise_m",
+            "max_speed_mps",
+            "max_rate_dps",
+            "range_m",
+        }:
+            raise ValueError("Unknown sensor setting")
+        if not isinstance(cameras, dict) or not cameras:
+            raise ValueError("At least one named camera is required")
+        result = cls(Vessel(**raw["vessel"]), {}, sensors)
+        used = set()
+        for name, values in cameras.items():
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or len(name) > 40
+                or name == "GPS"
+            ):
+                raise ValueError("Invalid camera name")
+            cam = Camera(**values)
+            if cam.device is not None:
+                if cam.device in used:
+                    raise ValueError("Duplicate device index")
+                used.add(cam.device)
+            if cam.intrinsics:
+                cam.intrinsics = str((folder / cam.intrinsics).resolve())
+            result.cameras[name] = cam
+            result.settings(name)
+        return result
+
+    def lens_corners(self):
+        corners = {}
+        for name, cam in self.cameras.items():
+            if cam.intrinsics:
+                lens = CameraModel.load(cam.intrinsics)
+                w, h = lens.width - 1, lens.height - 1
+                lens = self.settings(name).camera(w + 1, h + 1)
+                rays = pixel_rays(lens, [[0, 0], [w, 0], [w, h], [0, h]])
+                if not np.isfinite(rays).all() or np.abs(rays).max() > 100:
+                    raise ValueError(f"Check calibration at image corners: {name}")
+                corners[name] = rays[:, [2, 0, 1]].tolist()
+        return corners
+
+    def settings(self, name):
+        if name not in self.cameras:
+            raise ValueError(f"Unknown camera {name}")
+        cam = self.cameras[name]
+        pos = vector(cam.position_frd_m)
+        gnss = vector(self.vessel.gnss_frd_m)
+        return Settings(
+            height_m=float(-pos[2]),
+            offset_frd_m=(pos - gnss).tolist(),
+            gnss_frd_m=gnss.tolist(),
+            yaw_deg=cam.yaw_deg,
+            pitch_deg=cam.pitch_deg,
+            roll_deg=cam.roll_deg,
+            hfov_deg=cam.hfov_deg,
+            intrinsics=cam.intrinsics,
+            range_scale=cam.range_scale,
+            offset_s=cam.offset_s,
+            **{"attitude_gap_s": 0.4, **self.sensors},
+        )

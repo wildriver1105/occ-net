@@ -1,0 +1,30 @@
+# Synthetic dimensions only. Replace with measurements before a sea trial.
+# Origin = hull midpoint at nominal water level. Forward, starboard, DOWN (m).
+vessel:
+  name: Demo 36
+  length_m: 11.0
+  beam_m: 3.6
+  draft_m: 1.9
+  gnss_frd_m: [-3.0, 0.4, -2.0]
+sensors:
+  max_gap_s: 1.5
+  attitude_gap_s: 0.4
+  max_rate_dps: 90
+  # sources: {heading: 201, attitude: 201}
+  # variation_deg: ...  # Only if measured, east positive. Otherwise use PGN 127258.
+cameras:
+  bow:
+    device: 0
+    position_frd_m: [2.0, 0.0, -4.0]
+    yaw_deg: 0
+    pitch_deg: -8
+    roll_deg: 0
+    hfov_deg: 92  # replace with intrinsics: ../data/calib/bow.json for calibrated lens
+    offset_s: 0   # added to host image time to query sensors
+  starboard:
+    device: null  # replay/demo only until assigned a unique camera index
+    position_frd_m: [0, 1.4, -3.1]
+    yaw_deg: 85
+    pitch_deg: -10
+    roll_deg: 0
+    hfov_deg: 98

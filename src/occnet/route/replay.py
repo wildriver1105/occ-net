@@ -117,7 +117,7 @@ def replay(
 ):
     if landmark_profile and not landmarks:
         raise ValueError("--landmark-profile requires --landmarks")
-    cfg = Settings.load(config)
+    cfg = Settings.load(config, camera)
     timeline = Timeline(log, cfg)
     plan = ecef(read_route(route))
     if frame_times and start is not None:
@@ -125,7 +125,7 @@ def replay(
     if not frame_times and start is None and timeline.times["position"][0] > 1e9:
         raise ValueError("Absolute sensor clock requires --start or --frame-times")
     start = timestamp(start) if start is not None else 0.0
-    offset_s = number(offset_s)
+    offset_s = number(offset_s) + cfg.offset_s
     counts = Counter()
     distances, errors, features = [], [], []
     rejected = Counter()

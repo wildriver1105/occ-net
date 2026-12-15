@@ -1,0 +1,72 @@
+from pathlib import Path
+
+import typer
+
+
+def dashboard(
+    config: Path | None = typer.Option(
+        None, exists=True, dir_okay=False, help="Vessel profile YAML"
+    ),
+    out: Path = typer.Option(
+        Path("out/bev"), "-o", "--out", help="Profile and capture directory"
+    ),
+    port: int = typer.Option(8787, min=1, max=65535),
+    host: str | None = typer.Option(
+        None, help="Local SeaTalk gateway IPv4, initially sensors only"
+    ),
+    gateway_port: int = typer.Option(11050, min=1, max=65535),
+    video: list[str] | None = typer.Option(
+        None, help="Repeat --video bow=path.mp4 for each camera"
+    ),
+    log: Path | None = typer.Option(None, exists=True, dir_okay=False),
+    start: str | None = typer.Option(
+        None, help="First exposure timestamp in sensor log time"
+    ),
+    route: Path | None = typer.Option(None, exists=True, dir_okay=False),
+):
+    """Open a local BEV monitor. Starts with synthetic data unless a source is specified."""
+    from http.server import ThreadingHTTPServer
+    import cv2
+    import yaml
+    from .profile import Profile
+    from .server import Dashboard, handler
+
+    try:
+        cv2.setNumThreads(1)
+        path = config or out / "vessel.yaml"
+        if not config and not path.exists():
+            path = Path("configs/vessel.yaml")
+        profile = Profile.load(path)
+        videos = {}
+        for spec in video or []:
+            name, _, filename = spec.partition("=")
+            if (
+                name in videos
+                or name not in profile.cameras
+                or not Path(filename).is_file()
+            ):
+                raise ValueError(f"Expected unique camera=video, got {spec}")
+            videos[name] = Path(filename)
+        if bool(videos) != bool(log) or (host and videos) or (start and not videos):
+            raise ValueError("Use --host or --video and --log together")
+        out.mkdir(parents=True, exist_ok=True)
+        app = Dashboard(profile, out, videos, log, start, route)
+        with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:
+            try:
+                app.control(
+                    dict(
+                        mode="sensor" if host else "replay" if videos else "demo",
+                        host=host,
+                        port=gateway_port,
+                    )
+                )
+                typer.echo(
+                    f"OCC-Net  http://127.0.0.1:{port}  [{app.mode}]  Ctrl+C to stop"
+                )
+                http.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                app.close()
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(str(exc)) from exc

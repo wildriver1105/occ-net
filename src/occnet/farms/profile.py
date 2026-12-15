@@ -126,6 +126,7 @@ def signature(cam, camera_id, cfg):
         dist=cam.dist.tolist(),
         height_m=cfg.height_m,
         offset=list(cfg.offset_frd_m),
+        **({"gnss": list(cfg.gnss_frd_m)} if cfg.gnss_frd_m is not None else {}),
     )
 
 

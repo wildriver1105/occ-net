@@ -238,7 +238,10 @@ class Timeline:
         if a == b and i and a - ts[i - 1] <= self.cfg.max_gap_s:
             a = ts[i - 1]
         dt = b - a
-        if dt > self.cfg.max_gap_s:
+        gap = self.cfg.max_gap_s
+        if kind != "position" and self.cfg.attitude_gap_s is not None:
+            gap = min(gap, self.cfg.attitude_gap_s)
+        if dt > gap:
             raise Unavailable("gap_" + kind)
         f = (t - a) / dt if dt else 0
         values = self.samples[kind]
@@ -266,12 +269,36 @@ class Timeline:
             raise Unavailable("jump_" + kind)
         return start + f * diff
 
+    def attitude(self, t):
+        # Intersect the valid time brackets of three asynchronous channels.
+        # Resolve magnetic variation and reject outliers before SLERP.
+        axes = ("heading", "pitch", "roll")
+        angles = [self.interpolate(k, t) for k in axes]
+        if self.cfg.attitude_gap_s is not None:
+            from scipy.spatial.transform import Rotation, Slerp
+
+            starts, ends = [], []
+            for k in axes:
+                times = self.times[k]
+                i = bisect_right(times, t) - 1
+                if times[i] == t:
+                    break
+                starts.append(times[i])
+                ends.append(times[i + 1])
+            else:
+                a, b = max(starts), min(ends)
+                frames = Rotation.from_euler(
+                    "ZYX",
+                    [[self.interpolate(k, x) for k in axes] for x in (a, b)],
+                    degrees=True,
+                )
+                angles = Slerp([a, b], frames)(t).as_euler("ZYX", degrees=True)
+        return float(angles[0]) % 360, float(angles[1]), float(angles[2])
+
     def pose(self, t):
         if "fix" in self.times and not self.held("fix", t, self.cfg.fix_ttl_s):
             raise Unavailable("no_fix")
         return Pose(
             *self.interpolate("position", t),
-            self.interpolate("heading", t) % 360,
-            self.interpolate("pitch", t),
-            self.interpolate("roll", t),
+            *self.attitude(t),
         )

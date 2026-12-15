@@ -1,0 +1,308 @@
+"""Loopback-only dashboard. Connections to the SeaTalk gateway are read-only."""
+
+from bisect import bisect_right
+from contextlib import closing
+from dataclasses import asdict
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler
+from ipaddress import ip_address
+import json
+from pathlib import Path
+import threading
+import time
+
+import yaml
+
+from . import demo
+from .profile import Profile
+from .engine import Engine
+from .stream import live, replay
+from ..farms.mapper import encode, publish
+from ..farms.stream import connected
+from ..route.navigation import read_route, ecef, Unavailable
+
+
+def gateway(host, port):
+    ip = ip_address(host)
+    if (
+        ip.version != 4
+        or not ip.is_private
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_link_local
+    ):
+        raise ValueError("로컬 네트워크의 게이트웨이 IPv4 주소를 입력하세요.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("포트 번호를 확인하세요.")
+    return str(ip), port
+
+
+def latest(timeline, t):
+    """Expose the actual latest packets, including ages when pose fusion fails."""
+    if hasattr(timeline, "lock"):
+        with timeline.lock:
+            rows = [*timeline.held.values(), *timeline.rows]
+        now = timeline.anchor + time.monotonic()
+        result = {}
+        for row in reversed(rows):
+            k = row["type"]
+            if k in result or (
+                k in timeline.cfg.sources
+                and str(row.get("src")) != str(timeline.cfg.sources[k])
+            ):
+                continue
+            result[k] = dict(row, age_s=round(now - row["timestamp"], 3))
+        return result
+    result = {}
+
+    for k, stamps in timeline.times.items():
+        i = bisect_right(stamps, t) - 1
+        if i >= 0:
+            ts = stamps[i]
+            result[k] = dict(
+                timestamp=ts, age_s=round(t - ts, 3), value=timeline.samples[k][ts]
+            )
+    return result
+
+
+class Dashboard:
+    def __init__(self, profile, out, videos=None, log=None, start=None, route=None):
+        self.profile = profile
+        self.rays = profile.lens_corners()
+        self.out = out
+        self.videos = videos or {}
+        self.log = log
+        self.start = start
+        self.route = ecef(read_route(route)) if route else None
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.worker = None
+        self.mode = "stop"
+        self.host = ""
+        self.port = 11050
+        self.set_state(dict(status="stopped"))
+
+    def set_state(self, data):
+        self.last = (time.monotonic(), encode(dict(data, mode=self.mode)))
+
+    def info(self):
+        with self.lock:
+            return dict(
+                profile=asdict(self.profile),
+                rays=self.rays,
+                mode=self.mode,
+                replay=bool(self.videos),
+                videoNames=list(self.videos),
+                host=self.host,
+                port=self.port,
+            )
+
+    def snapshot(self):
+        updated, state = self.last
+        if self.worker and self.worker.is_alive() and time.monotonic() - updated > 4:
+            return encode(dict(mode=self.mode, status="stale"))
+        return state
+
+    def close(self):
+        with self.lock:
+            if self.worker:
+                self.stop.set()
+                self.worker.join(8)
+                if self.worker.is_alive():
+                    raise ValueError("기존 입력 종료 중입니다. 다시 시도하세요.")
+                self.worker = None
+            self.mode = "stop"
+            self.set_state(dict(status="stopped"))
+
+    def control(self, req):
+        with self.lock:
+            mode = req["mode"]
+            if mode not in ("stop", "demo", "live", "sensor", "replay"):
+                raise ValueError("Unknown mode")
+            if mode == "replay" and not self.videos:
+                raise ValueError("녹화 파일을 지정하세요.")
+            if mode in ("live", "sensor"):
+                host, port = gateway(req["host"], req["port"])
+            if "profile" in req:
+                candidate = Profile.parse(req["profile"])
+                known = {
+                    cam.intrinsics
+                    for cam in self.profile.cameras.values()
+                    if cam.intrinsics
+                }
+                if any(
+                    c.intrinsics and c.intrinsics not in known
+                    for c in candidate.cameras.values()
+                ):
+                    raise ValueError("Load lens calibration paths via --config")
+                rays = candidate.lens_corners()
+                for name in self.videos:
+                    candidate.settings(name)
+            self.close()
+            if "profile" in req:
+                path = self.out / "vessel.yaml"
+                content = yaml.safe_dump(
+                    asdict(candidate), allow_unicode=True, sort_keys=False
+                ).encode()
+                if path.exists():
+                    publish(
+                        self.out / ("prior-" + str(time.time_ns()) + ".yaml"),
+                        path.read_bytes(),
+                    )
+                publish(path, content)
+                self.profile = candidate
+                self.rays = rays
+            if mode == "stop":
+                return
+            if mode in ("live", "sensor"):
+                self.host, self.port = host, port
+            self.mode = mode
+            self.stop.clear()
+            self.set_state(dict(status="connecting"))
+            self.worker = threading.Thread(target=self.run, daemon=True)
+            self.worker.start()
+
+    def run(self):
+        try:
+            detector = None
+            if self.mode in ("live", "replay"):
+                import torch
+                from ..farms.detect import Detector
+
+                torch.set_num_threads(3)
+                detector = Detector()
+            engine = Engine(
+                self.profile,
+                detector,
+                demo.COURSE if self.mode == "demo" else self.route,
+            )
+            if self.mode == "demo":
+                base = time.monotonic()
+                while not self.stop.is_set():
+                    t = time.monotonic() - base
+                    try:
+                        frames, timeline = demo.simulated(self.profile, t)
+                        self.update(engine, frames, timeline, t)
+                    except Unavailable as exc:
+                        self.set_state(dict(status=str(exc)))
+                    self.stop.wait(0.16)
+                return
+            session = self.out / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            session.mkdir()
+            (session / "vessel.yaml").write_text(
+                yaml.safe_dump(asdict(self.profile), allow_unicode=True)
+            )
+            with (session / "bev.jsonl").open("xb") as fp:
+                if self.mode == "replay":
+                    with closing(
+                        replay(self.profile, self.videos, self.log, self.start)
+                    ) as stream:
+                        start = None
+                        for frames, timeline, t in stream:
+                            if start is None:
+                                start = time.monotonic() - t
+                            if self.stop.wait(
+                                max(0, min(2, t + start - time.monotonic()))
+                            ):
+                                return
+                            self.update(engine, frames, timeline, t, fp)
+                    self.set_state(dict(status="finished"))
+                    return
+                cfg = next(iter(engine.settings.values()))
+                with connected(
+                    self.host, self.port, cfg, session / "gateway.jsonl"
+                ) as receiver:
+                    with closing(
+                        live(receiver, self.profile, self.mode == "live", self.stop)
+                    ) as stream:
+                        for frames, timeline, t in stream:
+                            self.update(engine, frames, timeline, t, fp)
+        except Exception as exc:
+            self.set_state(dict(status="error", message=str(exc) or type(exc).__name__))
+
+    def update(self, engine, frames, timeline, t, fp=None):
+        state = engine.process(frames, timeline, t)
+        state["packets"] = latest(timeline, t)
+        if self.mode == "live":
+            for name, camera in self.profile.cameras.items():
+                if camera.device is not None:
+                    state["cameras"].setdefault(name, dict(status="waiting"))
+        if fp:
+            record = dict(
+                state,
+                cameras={
+                    n: {k: v for k, v in camera.items() if k not in ("raw", "level")}
+                    for n, camera in state["cameras"].items()
+                },
+            )
+            fp.write(encode(record) + b"\n")
+            fp.flush()
+        self.set_state(state)
+
+
+def handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, body, mime="application/json", status=200):
+            self.send_response(status)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            )
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def valid(self):
+            return self.headers.get("Host") in (
+                f"127.0.0.1:{self.server.server_port}",
+                f"localhost:{self.server.server_port}",
+            )
+
+        def do_GET(self):
+            if not self.valid():
+                return self.send_error(403)
+            if self.path == "/state":
+                return self.respond(app.snapshot())
+            if self.path == "/info":
+                return self.respond(encode(app.info()))
+            files = {
+                "/": ("index.html", "text/html"),
+                "/ui.js": ("ui.js", "text/javascript"),
+                "/ui.css": ("ui.css", "text/css"),
+            }
+            if self.path not in files:
+                return self.send_error(404)
+            name, mime = files[self.path]
+            self.respond(Path(__file__).with_name(name).read_bytes(), mime)
+
+        def do_POST(self):
+            if (
+                not self.valid()
+                or self.path != "/control"
+                or self.headers.get("Origin") != "http://" + self.headers["Host"]
+                or self.headers.get_content_type() != "application/json"
+            ):
+                return self.send_error(403)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length < 65536:
+                    raise ValueError("Invalid settings size")
+                req = json.loads(self.rfile.read(length))
+                if not isinstance(req, dict):
+                    raise ValueError("Expected settings")
+                encode(req)
+                app.control(req)
+                self.respond(encode(app.info()))
+            except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                self.respond(encode(dict(error=str(exc))), status=400)
+
+    return Handler

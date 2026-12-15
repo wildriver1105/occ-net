@@ -1,0 +1,914 @@
+"use strict";
+const $ = (id) => document.getElementById(id),
+  el = (tag) => document.createElement(tag);
+const mint = "#57e0ca",
+  amber = "#ffc575",
+  blue = "#79bcff",
+  rad = Math.PI / 180;
+const modes = {
+  demo: "합성 시연",
+  sensor: "실선 · 센서",
+  live: "실선 · 카메라",
+  stop: "수신 중지",
+  replay: "녹화 재생",
+};
+const messages = {
+  ok: "자세 보정 중",
+  waiting_for_sensors: "센서 대기",
+  stopped: "수신 중지",
+  connecting: "연결 중",
+  finished: "재생 종료",
+  missing_variation: "자편각 미수신",
+  stale: "업데이트 지연",
+  no_fix: "위치 미확정",
+  gateway_disconnected: "게이트웨이 연결 끊김",
+  gap_roll: "롤 수신 간격 초과",
+  gap_pitch: "피치 수신 간격 초과",
+  gap_heading: "방위 수신 간격 초과",
+  jump_position: "위치 급변",
+  jump_roll: "롤 급변",
+  jump_pitch: "피치 급변",
+  jump_heading: "방위 급변",
+  offline: "웹 서버 연결 끊김",
+  out_of_sync: "시간차 초과",
+  waiting: "영상 대기",
+  camera_below_plane: "렌즈 높이 확인",
+};
+let info,
+  state = {},
+  paused = false,
+  leveled = true,
+  history = [],
+  revision = 0,
+  scale = 1,
+  draft;
+const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "—");
+function surface(id) {
+  const canvas = $(id),
+    w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    d = Math.min(2, devicePixelRatio);
+  canvas.width = w * d;
+  canvas.height = h * d;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(d, d);
+  return [ctx, w, h];
+}
+function path(c, points, color, width = 1, fill = false) {
+  if (!points.length) return;
+  c.beginPath();
+  for (let [x, y] of points) c.lineTo(x, y);
+  c.lineWidth = width;
+  if (fill) {
+    c.fillStyle = color;
+    c.fill();
+  } else {
+    c.strokeStyle = color;
+    c.stroke();
+  }
+}
+function circle(c, x, y, r, color, fill = false) {
+  c.beginPath();
+  c.arc(x, y, r, 0, Math.PI * 2);
+  if (fill) {
+    c.fillStyle = color;
+    c.fill();
+  } else {
+    c.strokeStyle = color;
+    c.lineWidth = 1;
+    c.stroke();
+  }
+}
+function metrics(p) {
+  for (const [id, k, col] of [
+    ["rc", "roll", mint],
+    ["pc", "pitch", blue],
+  ]) {
+    let [c, w, h] = surface(id);
+    if (!p) continue;
+    path(
+      c,
+      [
+        [0, h / 2],
+        [w, h / 2],
+      ],
+      "#355363",
+    );
+    path(
+      c,
+      history.map((v, i) => [
+        w - ((history.length - i - 1) * w) / 75,
+        h / 2 - (v[k] * h) / (k === "roll" ? 70 : 24),
+      ]),
+      col,
+      1.8,
+    );
+  }
+  const [c, w, h] = surface("compass");
+  if (!p) return;
+  c.translate(w / 2, h / 2);
+  c.rotate(p.heading * rad);
+  const r = w / 2 - 2;
+  circle(c, 0, 0, r, "#537887");
+  for (let i = 0; i < 24; i++) {
+    path(
+      c,
+      [
+        [0, -r],
+        [0, -r + (i % 6 ? 3 : 6)],
+      ],
+      "#86aab8",
+    );
+    c.rotate(15 * rad);
+  }
+  path(
+    c,
+    [
+      [0, -r * 0.77],
+      [-r * 0.26, r * 0.48],
+      [0, r * 0.27],
+      [r * 0.26, r * 0.48],
+    ],
+    mint,
+    1,
+    true,
+  );
+}
+function chart() {
+  const [c, w, h] = surface("map"),
+    range = parseInt($("range").value),
+    radius = Math.min(w, h) * 0.432;
+  scale = radius / range;
+  let xy = ([f, r]) => [r * scale, -f * scale];
+  c.translate(w / 2, h / 2);
+  c.font = "12px Menlo, monospace";
+  let step = radius / 8;
+  for (let i = 0; i * step < Math.max(w, h) / 2; i++)
+    for (let sign of [-1, 1]) {
+      let z = i * step * sign;
+      path(
+        c,
+        [
+          [z, -h / 2],
+          [z, h / 2],
+        ],
+        "#91ddee10",
+      );
+      path(
+        c,
+        [
+          [-w / 2, z],
+          [w / 2, z],
+        ],
+        "#91ddee10",
+      );
+    }
+  for (let i = 1; i <= 4; i++) {
+    circle(c, 0, 0, (radius * i) / 4, "#416374");
+    c.fillStyle = "#a7c1cf";
+    c.fillText((range * i) / 4 + " m", 7, (radius * i) / 4 - 6);
+  }
+  for (let i = 0; i < 72; i++) {
+    c.rotate(5 * rad);
+    path(
+      c,
+      [
+        [0, -radius],
+        [0, -radius + (i % 3 ? 4 : 8)],
+      ],
+      "#7294a7",
+    );
+  }
+  const p = state.pose;
+  if (!p) {
+    c.fillStyle = "#d3ebf8";
+    c.textAlign = "center";
+    c.fillText("유효한 선박 위치와 자세 대기 중", 0, -10);
+    return;
+  }
+  c.save();
+  c.rotate(-p.heading * rad);
+  path(
+    c,
+    [
+      [0, -radius - 10],
+      [-5, -radius + 3],
+      [5, -radius + 3],
+    ],
+    mint,
+    1,
+    true,
+  );
+  c.fillStyle = mint;
+  c.textAlign = "center";
+  c.fillText("N", 0, -radius - 13);
+  c.restore();
+  for (let [name, cam] of Object.entries(state.cameras)) {
+    if (cam.status !== "ok" || !$("fov").checked) continue;
+    c.save();
+    c.translate(...xy([cam.forward_m, cam.right_m]));
+    c.rotate((cam.heading_deg - p.heading) * rad);
+    let half = (cam.hfov_deg / 2) * rad,
+      selected = name === $("camera").value;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.arc(0, 0, radius, -Math.PI / 2 - half, -Math.PI / 2 + half);
+    c.closePath();
+    c.fillStyle = selected ? "#2fc7b624" : "#679bbe19";
+    c.fill();
+    c.strokeStyle = selected ? "#50d6bd8c" : "#6aafdb70";
+    c.stroke();
+    c.fillStyle = selected ? mint : "#abd6f3";
+    c.textAlign = "center";
+    c.fillText(name, 0, -radius * 0.86);
+    c.restore();
+  }
+  if ($("plan").checked) {
+    c.setLineDash([9, 5]);
+    path(c, state.route.map(xy), blue, 2.5);
+    c.setLineDash([]);
+  }
+  if ($("area").checked)
+    for (let polygon of state.areas)
+      path(c, polygon.map(xy), "#ffad3755", 1, true);
+  if ($("marks").checked)
+    for (let cell of state.cells) {
+      const [x, y] = xy([cell.forward_m, cell.right_m]);
+      circle(c, x, y, 4, "#482909", true);
+      circle(c, x, y, 3, amber, true);
+      if (cell.sources.length > 1) circle(c, x, y, 6, "white");
+    }
+  const v = state.vessel,
+    b = (v.beam_m * scale) / 2,
+    l = (v.length_m * scale) / 2;
+  path(
+    c,
+    [
+      [0, -l],
+      [-b, -l * 0.4],
+      [-b, l * 0.8],
+      [-b * 0.65, l],
+      [b * 0.65, l],
+      [b, l * 0.8],
+      [b, -l * 0.4],
+    ],
+    "#f1fbff",
+    1,
+    true,
+  );
+  path(
+    c,
+    [
+      [0, -l * 0.6],
+      [0, l * 0.55],
+    ],
+    "#087e7c",
+    2,
+  );
+}
+function camera() {
+  let cam = state.cameras?.[$("camera").value];
+  const ok = cam?.status === "ok";
+  $("image").hidden = !ok;
+  $("empty").hidden = ok;
+  if (ok)
+    $("image").src =
+      "data:image/jpeg;base64," + (leveled ? cam.level : cam.raw);
+  else
+    $("empty").textContent =
+      state.mode === "sensor"
+        ? "센서 전용 모드"
+        : messages[cam?.status] || cam?.status || "영상 대기 중";
+  $("height").textContent = ok ? fmt(cam.height_m, 2) + " m" : "—";
+  $("yaw").textContent = ok ? fmt(cam.heading_deg) + "°" : "—";
+  $("lens").textContent = ok
+    ? cam.lens === "estimated"
+      ? "화각 추정"
+      : "보정 파일"
+    : "—";
+  chart();
+}
+function packets() {
+  const items = state.packets || {},
+    box = $("packets");
+  const keys = Object.keys(items).sort();
+  if (box.dataset.keys !== JSON.stringify(keys)) {
+    box.dataset.keys = JSON.stringify(keys);
+    box.replaceChildren();
+    if (!keys.length) {
+      let msg = el("div");
+      msg.textContent = "수신한 데이터가 없습니다.";
+      box.append(msg);
+    }
+    for (const k of keys) {
+      const row = el("details");
+      row.append(el("summary"), el("pre"));
+      box.append(row);
+    }
+  }
+  keys.forEach((k, i) => {
+    let r = items[k],
+      row = box.children[i],
+      tag = el("span");
+    tag.textContent = fmt(r.age_s, 2) + " s";
+    let value =
+      r.value ??
+      (k === "attitude"
+        ? [r.roll_deg, r.pitch_deg]
+        : k === "position"
+          ? [r.lat, r.lon]
+          : (r.heading_deg ??
+            r.var_deg ??
+            r.fix ??
+            r.sog_kn ??
+            r.speed_kn ??
+            r.stw_kn ??
+            r.depth_m ??
+            r.rot_degmin));
+    if (typeof value === "number") value = fmt(value, 2);
+    if (Array.isArray(value))
+      value = value
+        .map((n) =>
+          typeof n === "number" ? fmt(n, k === "position" ? 5 : 1) : n,
+        )
+        .join(" / ");
+    if (value != null)
+      tag.textContent =
+        String(value) +
+        ({
+          wind: " kn",
+          cogsog: " kn",
+          stw: " kn",
+          rot: " °/min",
+          depth: " m",
+          attitude: "°",
+          variation: "°",
+          heading: "°",
+        }[k] || "") +
+        "  ·  " +
+        tag.textContent;
+    row.firstChild.replaceChildren(k + (r.pgn ? " · " + r.pgn : ""), tag);
+    row.lastChild.textContent = JSON.stringify(r, null, 2);
+  });
+}
+function render(s) {
+  state = s;
+  const p = s.pose,
+    mode = s.mode;
+  $("mode").textContent = modes[mode] || "연결 확인";
+  $("mode").className = ["sensor", "live"].includes(mode) ? "live" : "";
+  $("status").textContent = paused
+    ? "화면 정지 · 이전 데이터"
+    : messages[s.message] || s.message || messages[s.status] || s.status;
+  $("status").className = !paused && p ? "ok" : "";
+  $("source").textContent = ["live", "sensor"].includes(mode)
+    ? "SeaTalk · 수신 후 경과"
+    : mode === "demo"
+      ? "시뮬레이션"
+      : "로그";
+  $("clock").textContent =
+    s.timestamp == null
+      ? ""
+      : s.timestamp > 1e9
+        ? new Date(s.timestamp * 1000).toLocaleTimeString("ko-KR", {
+            hour12: false,
+          })
+        : "T + " + fmt(s.timestamp) + " s";
+  if (!p) history = [];
+  else if (!paused && history.at(-1) !== p) {
+    history.push(p);
+    history = history.slice(-76);
+  }
+  for (let [id, k] of [
+    ["hdg", "heading"],
+    ["roll", "roll"],
+    ["pitch", "pitch"],
+  ])
+    $(id).textContent = p ? fmt(p[k]) + "°" : "—";
+  $("position").replaceChildren(
+    ...(p
+      ? [fmt(s.center[0], 6) + "°", el("br"), fmt(s.center[1], 6) + "°"]
+      : ["—"]),
+  );
+  $("count").textContent = s.cells?.length ?? "";
+  metrics(p);
+  camera();
+  packets();
+  if (editing && $("dialog").open && $("heel").checked) drawRig();
+}
+function config(data) {
+  info = data;
+  $("vessel").textContent = info.profile.vessel.name;
+  let choice = $("camera").value;
+  const names = Object.keys(info.profile.cameras);
+  if (info.mode === "live")
+    choice = names.find((k) => info.profile.cameras[k].device != null);
+  if (info.mode === "replay") choice = info.videoNames?.[0];
+  $("camera").replaceChildren(
+    ...names.map((k) => new Option(k, k, false, k === choice)),
+  );
+}
+async function poll() {
+  const mark = revision;
+  if (!paused) {
+    try {
+      const s = await (
+        await fetch("/state", { signal: AbortSignal.timeout(3000) })
+      ).json();
+      if (s.mode !== info.mode && revision === mark)
+        config(await (await fetch("/info")).json());
+      if (!paused && revision === mark) render(s);
+    } catch {
+      if (!paused && mark === revision) render({ status: "offline" });
+    }
+  }
+  setTimeout(poll, 210);
+}
+$("pause").onclick = () => {
+  paused = !paused;
+  $("pause").textContent = paused ? "표시 재개" : "표시 일시정지";
+  render(state);
+};
+$("camera").onchange = camera;
+$("level").onclick = () => {
+  leveled = !leveled;
+  $("level").textContent = "수평 보정 " + (leveled ? "켬" : "끔");
+  $("level").setAttribute("aria-pressed", leveled);
+  camera();
+};
+for (let id of ["range", "plan", "fov", "marks", "area"])
+  $(id).onchange = chart;
+$("map").onpointermove = (e) => {
+  let f = (e.target.clientHeight / 2 - e.offsetY) / scale,
+    r = (e.offsetX - e.target.clientWidth / 2) / scale;
+  $("mouse").textContent = state.pose
+    ? (f >= 0 ? "전방 " : "후방 ") +
+      fmt(Math.abs(f)) +
+      "m  " +
+      (r >= 0 ? "우현 " : "좌현 ") +
+      fmt(Math.abs(r)) +
+      "m"
+    : "";
+};
+$("map").onpointerleave = () => ($("mouse").textContent = "");
+new ResizeObserver(() => {
+  chart();
+  metrics(state.pose);
+}).observe($("map"));
+const controls = new WeakMap();
+function field(label, obj, key, type = "number", optional = false) {
+  let l = el("label"),
+    input = el("input");
+  input.type = type;
+  input.step = "any";
+  input.required = !optional;
+  input.value = obj[key] ?? "";
+  input.oninput = () => {
+    obj[key] =
+      input.value === "" && optional
+        ? null
+        : type === "number"
+          ? input.valueAsNumber
+          : input.value;
+  };
+  if (!controls.has(obj)) controls.set(obj, {});
+  controls.get(obj)[key] = input;
+  l.append(label, input);
+  $("fields").append(l);
+  return input;
+}
+function line(text, tag = "p") {
+  let l = el(tag);
+  l.textContent = text;
+  $("fields").append(l);
+  return l;
+}
+function coords(obj) {
+  ["선수 X (m)", "우현 Y (m)", "아래 Z (m)"].forEach((n, i) =>
+    field(n, obj, i),
+  );
+}
+function profile() {
+  $("fields").replaceChildren();
+  let v = draft.vessel;
+  field("선박 이름", v, "name", "text").parentNode.className = "wide";
+  field("전장 (m)", v, "length_m");
+  field("선폭 (m)", v, "beam_m");
+  field("흘수 (m)", v, "draft_m");
+  line("GPS 안테나 위치", "h3");
+  line("선체 중앙의 평수면이 원점입니다. 수면 위 3 m라면 Z에 −3을 입력합니다.");
+  coords(v.gnss_frd_m);
+  field("자편각 (° · 동편 +)", draft.sensors, "variation_deg", "number", true);
+  draft.sensors.attitude_gap_s ??= 0.4;
+  field("자세 최대 간격 (초)", draft.sensors, "attitude_gap_s");
+  draft.sensors.max_gap_s ??= 1.5;
+  field("전체 최대 간격 (초)", draft.sensors, "max_gap_s");
+  line(
+    "자편각이 비어 있으면 게이트웨이 값을 사용합니다. 자북 기준일 때만 적용합니다.",
+  );
+  for (let [name, cam] of Object.entries(draft.cameras)) {
+    line("카메라　/　" + name, "h3");
+    coords(cam.position_frd_m);
+    field("방위 (° · 우현 +)", cam, "yaw_deg");
+    field("피치 (° · 위 +)", cam, "pitch_deg");
+    field("롤 (° · 우현 아래 +)", cam, "roll_deg");
+    if (!cam.intrinsics) field("수평 화각 (°)", cam, "hfov_deg");
+    field("시간 보정 (초)", cam, "offset_s");
+    field("장치 번호", cam, "device", "number", true);
+    if (Object.keys(draft.cameras).length > 1) {
+      let remove = line(name + " 제외", "button");
+      remove.type = "button";
+      remove.onclick = () => {
+        delete draft.cameras[name];
+        profile();
+      };
+    }
+  }
+  line(
+    "장치 번호가 비어 있으면 실시간 촬영에서 제외됩니다. 시간 보정은 영상 수신 시각에 더합니다.",
+  );
+  let add = line("+ 카메라 추가", "button");
+  add.type = "button";
+  add.onclick = () => {
+    let i = 1;
+    while (draft.cameras["cam" + i]) i++;
+    draft.cameras["cam" + i] = {
+      position_frd_m: [0, 0, -2],
+      yaw_deg: 0,
+      pitch_deg: 0,
+      roll_deg: 0,
+      hfov_deg: 90,
+      offset_s: 0,
+      device: null,
+    };
+    profile();
+    $("mount").value = "cam" + i;
+    mountControls();
+    $("fields").lastChild.scrollIntoView();
+  };
+  chooseMount();
+}
+let editing = false,
+  connection;
+function dialog(edit) {
+  $("dialog").classList.toggle("wideDialog", edit);
+  $("model").hidden = !edit;
+  editing = edit;
+  $("fields").replaceChildren();
+  $("error").textContent = "";
+  $("title").textContent = edit ? "선박 및 카메라 설정" : "입력 연결";
+  $("submit").textContent = edit ? "저장 후 적용" : "연결 시작";
+  $("stop").hidden = edit;
+  if (edit) {
+    draft = structuredClone(info.profile);
+    profile();
+  } else {
+    connection = {
+      mode: info.mode === "stop" ? "sensor" : info.mode,
+      host: info.host,
+      port: info.port,
+    };
+    const select = el("select");
+    select.className = "wide";
+    select.setAttribute("aria-label", "입력 종류");
+    for (const k of [
+      "demo",
+      "sensor",
+      "live",
+      ...(info.replay ? ["replay"] : []),
+    ])
+      select.add(new Option(modes[k], k, false, k === connection.mode));
+    $("fields").append(select);
+    const host = field("게이트웨이 IPv4", connection, "host", "text"),
+      port = field("TCP 포트", connection, "port");
+    const note = line("");
+    select.onchange = () => {
+      connection.mode = select.value;
+      const use = ["sensor", "live"].includes(connection.mode);
+      host.disabled = port.disabled = !use;
+      host.parentNode.hidden = port.parentNode.hidden = !use;
+      note.textContent = use
+        ? "선박에서 측정한 설치값과 장치 번호를 먼저 확인하세요. 수신 로그는 이 컴퓨터에 저장됩니다."
+        : connection.mode === "demo"
+          ? "합성 영상과 가상 센서로 관측을 시험합니다."
+          : "지정한 녹화 파일을 처음부터 재생합니다.";
+    };
+    select.onchange();
+  }
+  $("dialog").showModal();
+  $("dialog").scrollTop = 0;
+  if (edit) drawRig();
+}
+async function control(body) {
+  $("submit").disabled = $("stop").disabled = true;
+  try {
+    let resp = await fetch("/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    let result = await resp.json();
+    if (!resp.ok) throw Error(result.error);
+    revision++;
+    config(result);
+    paused = false;
+    $("pause").textContent = "표시 일시정지";
+    render({ status: "connecting", mode: result.mode });
+    $("dialog").close();
+  } catch (e) {
+    $("error").textContent = e.message;
+  } finally {
+    $("submit").disabled = $("stop").disabled = false;
+  }
+}
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  control(
+    editing
+      ? { profile: draft, mode: info.mode, host: info.host, port: info.port }
+      : connection,
+  );
+};
+$("stop").onclick = () => control({ mode: "stop" });
+$("close").onclick = () => $("dialog").close();
+$("settings").onclick = () => dialog(true);
+$("connect").onclick = () => dialog(false);
+fetch("/info")
+  .then((r) => r.json())
+  .then((data) => {
+    config(data);
+    poll();
+  })
+  .catch(() => render({ status: "offline" }));
+
+// The same forward/right/down ZYX transform used in route.projection.View.
+function rotate([x, y, z], a, b, c) {
+  const sin = (v) => Math.sin(rad * v),
+    cos = (v) => Math.cos(rad * v);
+  [y, z] = [y * cos(c) - z * sin(c), y * sin(c) + z * cos(c)];
+  [x, z] = [x * cos(b) + z * sin(b), z * cos(b) - x * sin(b)];
+  return [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a), z];
+}
+let az = 51,
+  elevation = 29,
+  rigScale,
+  drag,
+  handles = {},
+  angleControls = [];
+function chooseMount() {
+  const old = $("mount").value;
+  $("mount").replaceChildren(
+    ...Object.keys(draft.cameras).map(
+      (k) => new Option(k, k, false, k === old),
+    ),
+  );
+  mountControls();
+}
+function mountControls() {
+  const cam = draft.cameras[$("mount").value];
+  $("sliders").replaceChildren();
+  angleControls = [];
+  for (let [name, key, max] of [
+    ["방위", "yaw_deg", 360],
+    ["피치", "pitch_deg", 90],
+    ["롤", "roll_deg", 180],
+  ]) {
+    const label = el("label"),
+      bar = el("input"),
+      value = el("span");
+    bar.type = "range";
+    bar.min = -max;
+    bar.max = max;
+    bar.step = 0.1;
+    bar.oninput = () => {
+      cam[key] = bar.valueAsNumber;
+      controls.get(cam)[key].value = cam[key];
+      drawRig();
+    };
+    label.append(name, bar, value);
+    $("sliders").append(label);
+    angleControls.push(() => {
+      bar.value = cam[key];
+      value.textContent = fmt(cam[key]) + "°";
+    });
+  }
+  drawRig();
+}
+function drawRig() {
+  if (!$("dialog").open || !editing) return;
+  const name = $("mount").value,
+    cam = draft.cameras[name],
+    v = draft.vessel;
+  if (!cam) return;
+  const [c, w, h] = surface("scene"),
+    a = az * rad,
+    e = elevation * rad;
+  const L = v.length_m / 2,
+    B = v.beam_m / 2,
+    D = v.draft_m;
+  const pose = $("heel").checked ? state.pose : null;
+  const heel = (q) => rotate(q, 0, pose?.pitch ?? 0, pose?.roll ?? 0);
+  const point = cam.position_frd_m;
+  const span = Math.max(
+    2,
+    L,
+    B,
+    D,
+    ...Object.values(draft.cameras).flatMap((lens) =>
+      lens.position_frd_m.map(Math.abs),
+    ),
+  );
+  const s = (rigScale = (Math.min(w, h) * 0.34) / span);
+  if (!Number.isFinite(s) || !s || w < 1 || h < 1) return;
+  const project = ([x, y, z]) => [
+    w * 0.47 + s * (Math.sin(a) * x + Math.cos(a) * y),
+    h * 0.57 +
+      s *
+        ((-Math.cos(a) * x + Math.sin(a) * y) * Math.sin(e) + Math.cos(e) * z),
+  ];
+  const screen = (q) => project(heel(q));
+  const label = (xy, text, col) => {
+    c.fillStyle = col;
+    c.font = "bold 12px Menlo,monospace";
+    c.fillText(text, ...xy);
+  };
+  const line = (points, col, size = 1) =>
+    path(c, points.map(screen), col, size);
+  const g = Math.max(1, Math.round(span / 5));
+  for (let i = -12; i <= 12; i++) {
+    for (let axis of [0, 1]) {
+      const pts = [-12, 12].map((j) =>
+        project(axis ? [i * g, j * g, 0] : [j * g, i * g, 0]),
+      );
+      path(c, pts, i ? "#214151" : "#3b687b");
+    }
+  }
+  label([12, 20], "GRID " + g + " m", "#93b8cb");
+  const ring = [
+    [1, 0],
+    [0.64, 0.72],
+    [0.07, 1],
+    [-0.65, 0.94],
+    [-1, 0.68],
+    [-1, -0.68],
+    [-0.65, -0.94],
+    [0.07, -1],
+    [0.64, -0.72],
+  ];
+  const rim = ring.map(([x, y]) => [x * L, y * B, -Math.min(0.65, B * 0.35)]);
+  const keel = ring.map(([x, y]) => [x * L * 0.77, y * B * 0.34, D * 0.45]);
+  for (let i = 0; i < ring.length; i++) {
+    const j = (i + 1) % ring.length;
+    const side = [rim[i], rim[j], keel[j], keel[i], rim[i]];
+    path(c, side.map(screen), "#39718b", 1, true);
+    line(side, "#75b1c7");
+  }
+  const fin = [
+    [-0.28 * L, 0, 0],
+    [0.08 * L, 0, 0],
+    [0, 0, D],
+    [-0.23 * L, 0, D],
+  ];
+  path(c, fin.map(screen), "#508198", 1, true);
+  path(c, rim.map(screen), "#b1d2dd", 1, true);
+  line([...rim, rim[0]], "#e0f7ff", 2);
+  line(
+    [
+      [-L, 0, rim[0][2]],
+      [L, 0, rim[0][2]],
+    ],
+    "#264754",
+    1.5,
+  );
+  label(screen([L * 1.05, 0, 0]), "선수 +X", "#d4ebef");
+  label(screen([0, B * 1.23, 0]), "우현 +Y", "#d4ebef");
+  const mount = heel(point);
+  const ray = (q) => heel(rotate(q, cam.yaw_deg, cam.pitch_deg, cam.roll_deg));
+  const dir = ray([1, 0, 0]),
+    end = (r, k) => project(r.map((x, i) => x * k + mount[i]));
+  const tan = Math.tan(((cam.hfov_deg ?? 90) * rad) / 2);
+  const corners =
+    info.rays?.[name] && cam.intrinsics
+      ? info.rays[name]
+      : [
+          [1, -tan, (-tan * 9) / 16],
+          [1, tan, (-tan * 9) / 16],
+          [1, tan, (tan * 9) / 16],
+          [1, -tan, (tan * 9) / 16],
+        ];
+  const size =
+    (span * 0.71) /
+    Math.max(1, ...corners.map((pt) => Math.hypot(...pt) / 1.5));
+  const cone = corners.map((q) => end(ray(q), size));
+  for (let i = 0; i < cone.length; i++) {
+    path(
+      c,
+      [project(mount), cone[i], cone[(i + 1) % cone.length]],
+      "#42edd82c",
+      1,
+      true,
+    );
+    path(c, [project(mount), cone[i]], "#5cddcd85");
+  }
+  path(c, [...cone, cone[0]], mint, 1.4);
+  path(c, [project(mount), end(dir, size * 1.22)], "#fff3ac", 2);
+  path(c, [cone[0], cone[1]], "#ffcb76", 3);
+  handles = {};
+  for (let [key, xyz, col] of [
+    ["GPS", v.gnss_frd_m, amber],
+    ...Object.entries(draft.cameras).map(([n, l]) => [
+      n,
+      l.position_frd_m,
+      n === name ? mint : blue,
+    ]),
+  ]) {
+    let p = screen(xyz);
+    c.setLineDash([4, 4]);
+    line([xyz, [xyz[0], xyz[1], 0]], col);
+    c.setLineDash([]);
+    circle(c, ...p, key === name ? 9 : 6, col, true);
+    circle(c, ...p, 3, "#092135", true);
+    label([p[0] + 11, p[1] - 8], key, col);
+    handles[key] = p;
+  }
+  const below = dir[2] > 1e-6 && mount[2] < 0;
+  const distance = (-mount[2] * Math.hypot(...dir.slice(0, 2))) / dir[2];
+  $("degrees").textContent = pose
+    ? "ROLL " + fmt(pose.roll) + "°  PITCH " + fmt(pose.pitch) + "°"
+    : $("heel").checked
+      ? "자세 미수신 · 수평 가정"
+      : "수평 상태";
+  $("measure").textContent =
+    "높이 " +
+    fmt(-mount[2], 2) +
+    " m · 광축의 수면 교점 " +
+    (below ? fmt(distance) + " m" : "없음") +
+    " · " +
+    (cam.intrinsics ? "렌즈 보정" : "16:9 근사");
+  angleControls.forEach((update) => update());
+}
+$("scene").onpointerdown = (e) => {
+  const coords = Object.entries(handles).find(
+    ([, p]) => Math.hypot(e.offsetX - p[0], e.offsetY - p[1]) < 16,
+  );
+  const key = coords?.[0];
+  if (key && key !== "GPS") {
+    $("mount").value = key;
+    mountControls();
+  }
+  const vector =
+    key === "GPS"
+      ? draft.vessel.gnss_frd_m
+      : draft.cameras[key]?.position_frd_m;
+  drag = {
+    az,
+    elevation,
+    x: e.clientX,
+    y: e.clientY,
+    vector,
+    initial: vector?.slice(),
+    scale: rigScale,
+  };
+  $("scene").setPointerCapture(e.pointerId);
+};
+$("scene").onpointermove = (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x,
+    dy = e.clientY - drag.y;
+  if (!drag.vector) {
+    az = drag.az + dx * 0.45;
+    elevation = Math.min(90, Math.max(0, drag.elevation - dy * 0.4));
+  } else if (!$("heel").checked) {
+    const [x, y, z] = drag.initial,
+      s = drag.scale;
+    const pos =
+      az === 0 && elevation === 90
+        ? [x - dy / s, y + dx / s, z]
+        : az === 90 && elevation === 0
+          ? [x + dx / s, y, Math.min(-0.01, z + dy / s)]
+          : null;
+    if (pos)
+      pos.forEach((val, i) => {
+        drag.vector[i] = Number(val.toFixed(2));
+        controls.get(drag.vector)[i].value = drag.vector[i];
+      });
+  }
+  drawRig();
+};
+$("scene").onlostpointercapture = () => {
+  drag = null;
+};
+for (let [key, x, y] of [
+  ["top", 0, 90],
+  ["side", 90, 0],
+  ["orbit", 51, 29],
+])
+  $(key).onclick = () => {
+    az = x;
+    elevation = y;
+    drawRig();
+  };
+$("fields").addEventListener("input", drawRig);
+$("mount").onchange = mountControls;
+$("heel").onchange = drawRig;
+new ResizeObserver(drawRig).observe($("scene"));

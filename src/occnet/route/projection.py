@@ -32,15 +32,27 @@ class Settings:
     range_scale: float = 1.0
     sources: dict = field(default_factory=dict)
     landmark_heading: bool = True
+    gnss_frd_m: tuple | None = None
+    attitude_gap_s: float | None = None
+    offset_s: float = 0.0
 
     @classmethod
-    def load(cls, path: Path):
-        cfg = cls(**yaml.safe_load(path.read_text()))
+    def load(cls, path: Path, camera="bow"):
+        raw = yaml.safe_load(path.read_text())
+        if "vessel" in raw:
+            from ..bev.profile import Profile
+
+            return Profile.parse(raw, path.parent).settings(camera)
+        cfg = cls(**raw)
         if cfg.intrinsics:
             cfg.intrinsics = str(path.parent / cfg.intrinsics)
         return cfg
 
     def __post_init__(self):
+        if self.gnss_frd_m is not None and np.shape(self.gnss_frd_m) != (3,):
+            raise ValueError("Invalid antenna position")
+        if self.attitude_gap_s is not None and self.attitude_gap_s <= 0:
+            raise ValueError("Invalid attitude gap")
         if not isinstance(self.landmark_heading, bool):
             raise ValueError("landmark_heading must be a boolean")
         if not isinstance(self.sources, dict) or len(self.offset_frd_m) != 3:
@@ -96,6 +108,14 @@ def rotation(yaw, pitch, roll):
     return Rotation.from_euler("ZYX", [yaw, pitch, roll], degrees=True).as_matrix()
 
 
+def pixel_rays(cam, pixels):
+    undistort = (
+        cv2.fisheye.undistortPoints if cam.model == FISHEYE else cv2.undistortPoints
+    )
+    xy = undistort(np.asarray(pixels, dtype=float).reshape(-1, 1, 2), cam.K, cam.dist)
+    return np.column_stack((xy.reshape(-1, 2), np.ones(len(xy))))
+
+
 class View:
     def __init__(self, pose, cam, cfg):
         self.cam = cam
@@ -105,7 +125,12 @@ class View:
         # OpenCV axes right, down, forward expressed in local NED.
         self.basis = (boat @ mount)[:, [1, 2, 0]]
         self.eye = boat @ cfg.offset_frd_m
-        self.eye[2] -= cfg.height_m + cfg.offset_frd_m[2]
+        if cfg.gnss_frd_m is None:
+            self.eye[2] -= cfg.height_m + cfg.offset_frd_m[2]
+        else:
+            # GNSS gives horizontal position only. Rotate the full camera arm
+            # about the vessel waterline origin, not about the antenna.
+            self.eye[2] += (boat @ cfg.gnss_frd_m)[2]
         if self.eye[2] >= 0:
             raise Unavailable("camera_below_plane")
         self.limit = cfg.range_m
@@ -148,14 +173,7 @@ class View:
         return uv
 
     def rays(self, pixels):
-        cam = self.cam
-        undistort = (
-            cv2.fisheye.undistortPoints if cam.model == FISHEYE else cv2.undistortPoints
-        )
-        xy = undistort(
-            np.asarray(pixels, dtype=float).reshape(-1, 1, 2), cam.K, cam.dist
-        )
-        return np.column_stack((xy.reshape(-1, 2), np.ones(len(xy))))
+        return pixel_rays(self.cam, pixels)
 
     def water_point(self, u, v):
         """Only valid for a visible water contact, never the top of a float."""
