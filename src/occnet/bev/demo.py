@@ -1,4 +1,4 @@
-"""Deterministic simulator. Contacts are rendered from a fixed installation."""
+"""Render fixed buoys from cameras moving with hull heave and mast flex."""
 
 import math
 import cv2
@@ -7,7 +7,7 @@ import numpy as np
 from ..farms.detect import Contact
 from ..geometry import CameraModel
 from ..route.navigation import Local, Timeline, ecef
-from ..route.projection import View
+from ..route.projection import View, rotation
 from .engine import Exposure
 
 ORIGIN = Local(35, 129)
@@ -31,6 +31,7 @@ def sample(t):
         ref="True",
         roll_deg=26 * math.sin(t / 4),
         pitch_deg=4 * math.sin(t / 2),
+        heave_m=0.42 * math.sin(1.25 * t),
     )
 
 
@@ -38,7 +39,7 @@ def render(view, t):
     # Sky and sea are synthetic, with the true horizon of the moving camera.
     h, w = view.cam.height, view.cam.width
     y, x = np.indices((h, w))
-    rays = view.rays(np.column_stack([x[::4, ::4].ravel(), y[::4, ::4].ravel()]))
+    rays = view.rays(np.column_stack([x[::4, ::4].ravel(), y[::4, ::4].ravel()]) + 1.5)
     d = cv2.resize((rays @ view.basis[2]).reshape(y[::4, ::4].shape), (w, h))
     water = np.clip(d * 3, 0, 1)
     sky = np.clip(-d * 2.5, 0, 1)
@@ -66,7 +67,7 @@ def simulated(profile, t):
     rows = [sample(t + i / 10) for i in range(-2, 3)]
     timeline = Timeline(None, profile.settings(next(iter(profile.cameras))), rows=rows)
     frames = []
-    for name in profile.cameras:
+    for idx, name in enumerate(profile.cameras):
         cfg = profile.settings(name)
         if cfg.intrinsics:
             lens = CameraModel.load(cfg.intrinsics)
@@ -78,5 +79,16 @@ def simulated(profile, t):
         else:
             cam = cfg.camera(640, 360)
         view = View(timeline.pose(t), cam, cfg)
+        # Independent physical motion. The estimator only sees the resulting pixels.
+        view.eye[2] -= sample(t)["heave_m"]
+        flex = rotation(0, 1.4 * math.sin(t * 1.8 + idx), 1.7 * math.cos(t * 1.4 + idx))
+        view.basis = (view.basis[:, [2, 0, 1]] @ flex)[:, [1, 2, 0]]
+        model = profile.cameras[name]
+        if model.pivot_frd_m is not None:
+            pose = timeline.pose(t)
+            arm = np.subtract(model.position_frd_m, model.pivot_frd_m)
+            mount = rotation(cfg.yaw_deg, cfg.pitch_deg, cfg.roll_deg)
+            moved = mount @ flex @ mount.T @ arm
+            view.eye += rotation(pose.heading, pose.pitch, pose.roll) @ (moved - arm)
         frames.append(Exposure(name, t, *render(view, t)))
     return frames, timeline

@@ -24,9 +24,12 @@ class Vessel:
     beam_m: float
     draft_m: float
     gnss_frd_m: list
+    heave_mode: str = "auto"
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if self.heave_mode not in ("auto", "direct", "gnss", "off"):
+            raise ValueError("Invalid heave mode")
         if (
             not isinstance(self.name, str)
             or not self.name.strip()
@@ -49,8 +52,14 @@ class Camera:
     offset_s: float = 0.0
     device: int | None = None
     range_scale: float = 1.0
+    flex_mode: str = "auto"
+    pivot_frd_m: list | None = None
 
     def __post_init__(self):
+        if self.flex_mode not in ("auto", "direct", "horizon", "off"):
+            raise ValueError("Invalid mast correction mode")
+        if self.pivot_frd_m is not None:
+            vector(self.pivot_frd_m)
         if self.device is not None and (
             type(self.device) is not int or self.device < 0
         ):

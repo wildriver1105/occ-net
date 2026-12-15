@@ -11,6 +11,7 @@ from ..farms.fusion import Limits, project_contacts, triangles
 from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
+from .motion import Motion, heave
 
 
 @dataclass
@@ -61,6 +62,7 @@ class Engine:
         self.route = route
         self.limits = Limits()
         self.last = {}
+        self.motion = Motion()
 
     def view(self, name, pose, shape):
         h, w = shape[:2]
@@ -79,13 +81,21 @@ class Engine:
             timestamp=t, vessel=asdict(vessel), cameras={}, cells=[], areas=[], route=[]
         )
         try:
+            if hasattr(timeline, "timeline"):
+                timeline = timeline.timeline()
             pose = timeline.pose(t)
         except Unavailable as exc:
+            self.motion.previous.clear()
             return dict(state, status=str(exc))
         center = vessel_frame(pose, vessel)
         origin = Local(*center)
         body = rotation(pose.heading, 0, 0)[:2, :2]
-        state.update(pose=asdict(pose), center=center, status="ok")
+        state.update(
+            pose=asdict(pose),
+            center=center,
+            status="ok",
+            heave=heave(timeline, t, vessel),
+        )
         if self.route is not None:
             state["route"] = (origin.ne(self.route) @ body).tolist()
         cells = {}
@@ -102,7 +112,16 @@ class Engine:
                 self.last[name] = frame.time
                 at = timeline.pose(frame.time)
                 view = self.view(name, at, frame.image.shape)
+                item["heave"] = (
+                    state["heave"]
+                    if frame.time == t
+                    else heave(timeline, frame.time, vessel)
+                )
+                item["flex"] = self.motion.apply(
+                    frame, timeline, at, view, self.profile.cameras[name], item["heave"]
+                )
             except Unavailable as exc:
+                self.motion.previous.pop(name, None)
                 item.update(status=str(exc))
                 continue
             cfg = self.settings[name]

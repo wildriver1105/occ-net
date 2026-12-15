@@ -266,6 +266,37 @@ function chart() {
     2,
   );
 }
+function motionSource(id, sample) {
+  const source = {
+    off: "꺼짐",
+    direct: "센서",
+    gnss: "GNSS 추정",
+    horizon: "수평선 추정",
+  };
+  const reasons = {
+    warming: "기준 높이 수집 중",
+    gap: "시간 간격 초과",
+    jump: "변위 급변",
+    range: "범위 초과",
+    quality: "고도 품질 부족",
+    missing: "입력 없음",
+    invalid: "값 오류",
+    confirming: "연속 관측 대기",
+    weak_horizon: "수평선 불명확",
+    ambiguous_horizon: "경계 불일치",
+    narrow_view: "시야 협소",
+    angle_jump: "각도 급변",
+    angle_limit: "보정 한계 초과",
+    steep_view: "각도 한계",
+  };
+  const missing = sample?.source === "unavailable";
+  $(id).dataset.missing = String(missing);
+  $(id).textContent = !sample
+    ? "대기"
+    : missing
+      ? "미적용 · " + (reasons[sample.reason] || sample.reason)
+      : source[sample.source];
+}
 function camera() {
   let cam = state.cameras?.[$("camera").value];
   const ok = cam?.status === "ok";
@@ -279,6 +310,21 @@ function camera() {
       state.mode === "sensor"
         ? "센서 전용 모드"
         : messages[cam?.status] || cam?.status || "영상 대기 중";
+  const wave = cam?.heave ?? state.heave,
+    flex = cam?.flex;
+  $("heave").textContent = wave?.up_m == null ? "—" : fmt(wave.up_m, 2) + " m";
+  $("flex").textContent =
+    flex && ["direct", "horizon"].includes(flex.source)
+      ? flex.delta_ypr_deg
+          .slice(1)
+          .map((a) => fmt(a, 2) + "°")
+          .join(" / ")
+      : "—";
+  motionSource("waveSource", wave);
+  motionSource("flexSource", flex);
+  if (flex?.source === "direct")
+    $("flexSource").textContent +=
+      " · 방위 " + fmt(flex.delta_ypr_deg[0], 2) + "°";
   $("height").textContent = ok ? fmt(cam.height_m, 2) + " m" : "—";
   $("yaw").textContent = ok ? fmt(cam.heading_deg) + "°" : "—";
   $("lens").textContent = ok
@@ -488,6 +534,19 @@ function coords(obj) {
     field(n, obj, i),
   );
 }
+function choice(text, obj, key, options) {
+  const label = el("label"),
+    select = el("select");
+  for (const [value, title] of Object.entries(options))
+    select.add(new Option(title, value, false, value === obj[key]));
+  select.onchange = () => {
+    obj[key] = select.value;
+    drawRig();
+  };
+  label.className = "wide";
+  label.append(text, select);
+  $("fields").append(label);
+}
 function profile() {
   $("fields").replaceChildren();
   let v = draft.vessel;
@@ -495,6 +554,12 @@ function profile() {
   field("전장 (m)", v, "length_m");
   field("선폭 (m)", v, "beam_m");
   field("흘수 (m)", v, "draft_m");
+  choice("선체 상하 변위", v, "heave_mode", {
+    auto: "자동 · 변위 센서 또는 고정 RTK",
+    direct: "변위 센서만",
+    gnss: "실험용 · 일반 GNSS 고도 포함",
+    off: "끄기",
+  });
   line("GPS 안테나 위치", "h3");
   line("선체 중앙의 평수면이 원점입니다. 수면 위 3 m라면 Z에 −3을 입력합니다.");
   coords(v.gnss_frd_m);
@@ -515,6 +580,27 @@ function profile() {
     if (!cam.intrinsics) field("수평 화각 (°)", cam, "hfov_deg");
     field("시간 보정 (초)", cam, "offset_s");
     field("장치 번호", cam, "device", "number", true);
+    choice("설치각 보정", cam, "flex_mode", {
+      auto: "자동 · 카메라별 센서 또는 수평선",
+      horizon: "영상 수평선만",
+      direct: "카메라별 센서만",
+      off: "끄기",
+    });
+    const pivotLink = el("label"),
+      toggle = el("input");
+    pivotLink.className = "wide";
+    toggle.type = "checkbox";
+    toggle.checked = !!cam.pivot_frd_m;
+    toggle.onchange = () => {
+      cam.pivot_frd_m = toggle.checked ? [0, 0, 0] : null;
+      profile();
+    };
+    pivotLink.append(toggle, " 굽힘 기준점에서 렌즈 이동량 추정");
+    $("fields").append(pivotLink);
+    if (cam.pivot_frd_m) {
+      line("실측한 유효 회전 중심을 선체 좌표로 입력하세요. 모르면 꺼 두세요.");
+      coords(cam.pivot_frd_m);
+    }
     if (Object.keys(draft.cameras).length > 1) {
       let remove = line(name + " 제외", "button");
       remove.type = "button";
@@ -708,7 +794,24 @@ function drawRig() {
     D = v.draft_m;
   const pose = $("heel").checked ? state.pose : null;
   const heel = (q) => rotate(q, 0, pose?.pitch ?? 0, pose?.roll ?? 0);
-  const point = cam.position_frd_m;
+  const sample = pose ? state.cameras?.[name] : null;
+  const wave =
+    pose && v.heave_mode !== "off"
+      ? ((sample?.heave ?? state.heave)?.up_m ?? 0)
+      : 0;
+  const correction = cam.flex_mode !== "off" ? sample?.flex : null;
+  const correctedPoint = (id, lens) => {
+    const shift =
+      pose && lens.pivot_frd_m && lens.flex_mode !== "off"
+        ? state.cameras?.[id]?.flex?.shift_frd_m
+        : null;
+    return lens.position_frd_m.map((v, i) => v + (shift?.[i] ?? 0));
+  };
+  const point = correctedPoint(name, cam);
+  const translate = (q) => {
+    const [x, y, z] = heel(q);
+    return [x, y, z - wave];
+  };
   const span = Math.max(
     2,
     L,
@@ -726,7 +829,7 @@ function drawRig() {
       s *
         ((-Math.cos(a) * x + Math.sin(a) * y) * Math.sin(e) + Math.cos(e) * z),
   ];
-  const screen = (q) => project(heel(q));
+  const screen = (q) => project(translate(q));
   const label = (xy, text, col) => {
     c.fillStyle = col;
     c.font = "bold 12px Menlo,monospace";
@@ -782,8 +885,16 @@ function drawRig() {
   );
   label(screen([L * 1.05, 0, 0]), "선수 +X", "#d4ebef");
   label(screen([0, B * 1.23, 0]), "우현 +Y", "#d4ebef");
-  const mount = heel(point);
-  const ray = (q) => heel(rotate(q, cam.yaw_deg, cam.pitch_deg, cam.roll_deg));
+  const mount = translate(point);
+  const ray = (q) =>
+    heel(
+      rotate(
+        rotate(q, ...(correction?.delta_ypr_deg ?? [0, 0, 0])),
+        cam.yaw_deg,
+        cam.pitch_deg,
+        cam.roll_deg,
+      ),
+    );
   const dir = ray([1, 0, 0]),
     end = (r, k) => project(r.map((x, i) => x * k + mount[i]));
   const tan = Math.tan(((cam.hfov_deg ?? 90) * rad) / 2);
@@ -818,13 +929,13 @@ function drawRig() {
     ["GPS", v.gnss_frd_m, amber],
     ...Object.entries(draft.cameras).map(([n, l]) => [
       n,
-      l.position_frd_m,
+      correctedPoint(n, l),
       n === name ? mint : blue,
     ]),
   ]) {
     let p = screen(xyz);
     c.setLineDash([4, 4]);
-    line([xyz, [xyz[0], xyz[1], 0]], col);
+    line([xyz, draft.cameras[key]?.pivot_frd_m ?? [xyz[0], xyz[1], 0]], col);
     c.setLineDash([]);
     circle(c, ...p, key === name ? 9 : 6, col, true);
     circle(c, ...p, 3, "#092135", true);

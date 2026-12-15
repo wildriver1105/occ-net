@@ -120,6 +120,8 @@ def save_messages(stream, output):
             "gnss",
             "heading",
             "attitude",
+            "heave",
+            "mast",
             "variation",
         ):
             row["timestamp"] = now

@@ -41,6 +41,8 @@ class Receiver:
                         "gnss",
                         "heading",
                         "attitude",
+                        "heave",
+                        "mast",
                         "variation",
                         "rot",
                         "cogsog",
@@ -60,7 +62,7 @@ class Receiver:
         # A fresh variation may postdate the exposure being processed. Retain
         # the preceding sample, and never forget that a GNSS fix is required.
         with self.lock:
-            cutoff = row["timestamp"] - max(10, self.cfg.fix_ttl_s + 3)
+            cutoff = row["timestamp"] - max(16, self.cfg.fix_ttl_s + 3)
             while self.rows and (
                 self.rows[0]["timestamp"] < cutoff or len(self.rows) == self.rows.maxlen
             ):
@@ -69,7 +71,8 @@ class Receiver:
                     self.held[(old["type"], old.get("src"))] = old
             self.rows.append(row)
 
-    def pose(self, t):
+    def timeline(self):
+        """Freeze one batch so all camera timestamps see identical input samples."""
         if self.failure:
             raise Unavailable("gateway_disconnected")
         with self.lock:
@@ -80,7 +83,10 @@ class Receiver:
             if str(exc).startswith("Missing "):
                 raise Unavailable("waiting_for_sensors") from exc
             raise
-        return timeline.pose(t)
+        return timeline
+
+    def pose(self, t):
+        return self.timeline().pose(t)
 
 
 @contextmanager

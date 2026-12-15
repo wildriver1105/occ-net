@@ -133,6 +133,14 @@ def messages(path):
                     yield json.loads(line)
 
 
+def optional_measurement(row, key):
+    """Retain an invalid observation as a gap instead of bridging over it."""
+    try:
+        return number(row.get(key))
+    except (TypeError, ValueError):
+        return None
+
+
 class Timeline:
     """Independent channels. Never extrapolate position, heading or attitude."""
 
@@ -149,13 +157,35 @@ class Timeline:
                 "attitude",
                 "variation",
                 "combined",
+                "heave",
+                "mast",
             ):
                 continue
+            if kind == "mast":
+                if not isinstance(row.get("camera"), str):
+                    continue
+                kind = "mast/" + row["camera"]
             if kind in cfg.sources and str(row.get("src")) != str(cfg.sources[kind]):
                 continue
             if "src" in row:
                 sources[kind].add(row["src"])
             t = timestamp(row["timestamp"])
+            if kind.startswith("mast/"):
+                samples[kind][t] = tuple(
+                    optional_measurement(row, "delta_" + axis + "_deg")
+                    for axis in ("yaw", "pitch", "roll")
+                )
+                continue
+            if kind == "heave" or (
+                kind in ("combined", "attitude") and "heave_m" in row
+            ):
+                samples["heave"][t] = optional_measurement(row, "heave_m")
+            if kind in ("gnss", "combined") and "alt_m" in row:
+                samples["altitude"][t] = (
+                    optional_measurement(row, "alt_m"),
+                    row.get("fix"),
+                    optional_measurement(row, "hdop"),
+                )
             if kind in ("position", "gnss", "combined"):
                 if kind == "gnss" or row.get("fix"):
                     samples["fix"][t] = row.get("fix") in (

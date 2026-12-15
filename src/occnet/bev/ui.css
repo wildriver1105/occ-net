@@ -647,3 +647,33 @@ form > .bar:last-child {
     margin-top: 5px;
   }
 }
+
+.motion {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  align-items: start;
+  padding: 14px 18px;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.motion b {
+  display: block;
+  font: 600 16px var(--mono);
+  color: var(--ink);
+  margin: 6px 0 3px;
+}
+.motion small {
+  padding: 0;
+  letter-spacing: 0;
+  line-height: 1.6;
+  color: var(--mint);
+}
+.motion small[data-missing="true"] {
+  color: var(--amber);
+}
+#fields input[type="checkbox"] {
+  width: 16px;
+  margin-right: 8px;
+  vertical-align: middle;
+}

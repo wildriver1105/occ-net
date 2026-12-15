@@ -47,6 +47,8 @@ def latest(timeline, t):
         result = {}
         for row in reversed(rows):
             k = row["type"]
+            if k == "mast":
+                k = "mast/" + str(row.get("camera", ""))
             if k in result or (
                 k in timeline.cfg.sources
                 and str(row.get("src")) != str(timeline.cfg.sources[k])
