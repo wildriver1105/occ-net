@@ -1,7 +1,7 @@
 """Loopback-only dashboard. Connections to the SeaTalk gateway are read-only."""
 
 from bisect import bisect_right
-from contextlib import closing
+from contextlib import closing, ExitStack
 from dataclasses import asdict
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler
@@ -16,6 +16,7 @@ import yaml
 from . import demo
 from .profile import Profile
 from .engine import Engine
+from .learning import Ledger
 from .stream import live, replay
 from ..farms.mapper import encode, publish
 from ..farms.stream import connected
@@ -69,7 +70,17 @@ def latest(timeline, t):
 
 
 class Dashboard:
-    def __init__(self, profile, out, videos=None, log=None, start=None, route=None):
+    def __init__(
+        self,
+        profile,
+        out,
+        videos=None,
+        log=None,
+        start=None,
+        route=None,
+        landmarks=None,
+        voyage_id=None,
+    ):
         self.profile = profile
         self.rays = profile.lens_corners()
         self.out = out
@@ -77,6 +88,8 @@ class Dashboard:
         self.log = log
         self.start = start
         self.route = ecef(read_route(route)) if route else None
+        self.landmarks = landmarks
+        self.voyage_id = voyage_id
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.worker = None
@@ -96,6 +109,7 @@ class Dashboard:
                 mode=self.mode,
                 replay=bool(self.videos),
                 videoNames=list(self.videos),
+                landmarks=bool(self.landmarks),
                 host=self.host,
                 port=self.port,
             )
@@ -178,6 +192,7 @@ class Dashboard:
                 self.profile,
                 detector,
                 demo.COURSE if self.mode == "demo" else self.route,
+                demo=self.mode == "demo",
             )
             if self.mode == "demo":
                 base = time.monotonic()
@@ -195,7 +210,20 @@ class Dashboard:
             (session / "vessel.yaml").write_text(
                 yaml.safe_dump(asdict(self.profile), allow_unicode=True)
             )
-            with (session / "bev.jsonl").open("xb") as fp:
+            with ExitStack() as stack:
+                fp = stack.enter_context((session / "bev.jsonl").open("xb"))
+                if self.landmarks and self.mode in ("live", "replay"):
+                    engine.landmarks = self.landmarks
+                    engine.ledger = stack.enter_context(
+                        closing(
+                            Ledger(
+                                self.out / "zero.sqlite3",
+                                self.profile.vessel.name,
+                                live=self.mode == "live",
+                                voyage=self.voyage_id,
+                            )
+                        )
+                    )
                 if self.mode == "replay":
                     with closing(
                         replay(self.profile, self.videos, self.log, self.start)
@@ -209,6 +237,7 @@ class Dashboard:
                             ):
                                 return
                             self.update(engine, frames, timeline, t, fp)
+                    publish(session / "zero.json", encode(engine.finish()))
                     self.set_state(dict(status="finished"))
                     return
                 cfg = next(iter(engine.settings.values()))
@@ -220,6 +249,7 @@ class Dashboard:
                     ) as stream:
                         for frames, timeline, t in stream:
                             self.update(engine, frames, timeline, t, fp)
+                publish(session / "zero.json", encode(engine.finish()))
         except Exception as exc:
             self.set_state(dict(status="error", message=str(exc) or type(exc).__name__))
 

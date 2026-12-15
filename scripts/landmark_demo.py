@@ -43,7 +43,7 @@ def patch(name):
     return p, [17, 12]
 
 
-def make(root, seconds=32, *, automatic=False, heading_bias=0.0):
+def make(root, seconds=32, *, automatic=False, heading_bias=0.0, position_bias=BIAS):
     root.mkdir(parents=True, exist_ok=False)
     origin = Local(35, 129)
     f = 460
@@ -112,7 +112,7 @@ def make(root, seconds=32, *, automatic=False, heading_bias=0.0):
                 log.writerow(
                     [
                         t,
-                        *origin.latlon(ne + BIAS + rng.normal(0, 0.03, 2)),
+                        *origin.latlon(ne + position_bias + rng.normal(0, 0.03, 2)),
                         (yaw + heading_bias) % 360,
                         "True",
                         pitch,

@@ -23,6 +23,15 @@ def dashboard(
         None, help="First exposure timestamp in sensor log time"
     ),
     route: Path | None = typer.Option(None, exists=True, dir_okay=False),
+    landmarks: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Verified fixed landmarks GeoJSON for live learning or read-only replay",
+    ),
+    voyage_id: str | None = typer.Option(
+        None, help="Unique live voyage ID. Reuse across reconnects."
+    ),
 ):
     """Open a local BEV monitor. Starts with synthetic data unless a source is specified."""
     from http.server import ThreadingHTTPServer
@@ -50,7 +59,13 @@ def dashboard(
         if bool(videos) != bool(log) or (host and videos) or (start and not videos):
             raise ValueError("Use --host or --video and --log together")
         out.mkdir(parents=True, exist_ok=True)
-        app = Dashboard(profile, out, videos, log, start, route)
+        if landmarks:
+            from ..landmarks.catalog import catalog
+
+            catalog(landmarks)
+        if voyage_id is not None and (not voyage_id.strip() or not landmarks or videos):
+            raise ValueError("Use a non-empty --voyage-id with live --landmarks only")
+        app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
         with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:
             try:
                 app.control(

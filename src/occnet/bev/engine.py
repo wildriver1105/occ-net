@@ -12,6 +12,8 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .reef import Reef
+from .zero import Departure, Reference
 
 
 @dataclass
@@ -54,7 +56,16 @@ def vessel_frame(pose, vessel):
 class Engine:
     MAX_SKEW = 0.20
 
-    def __init__(self, profile, detector=None, route=None):
+    def __init__(
+        self,
+        profile,
+        detector=None,
+        route=None,
+        *,
+        landmarks=None,
+        ledger=None,
+        demo=False,
+    ):
         self.profile = profile
         self.settings = {n: profile.settings(n) for n in profile.cameras}
         self.models = {}
@@ -63,6 +74,20 @@ class Engine:
         self.limits = Limits()
         self.last = {}
         self.motion = Motion()
+        self.reef = Reef(profile.vessel.reef_kn or ([16, 22] if demo else []))
+        self.departure = {name: Departure() for name in profile.cameras}
+        self.landmarks = landmarks
+        self.ledger = ledger
+        self.references = {}
+
+    def finish(self):
+        return {name: ref.finish() for name, ref in self.references.items()}
+
+    def missing(self, name):
+        self.motion.previous.pop(name, None)
+        self.departure[name] = Departure()
+        if name in self.references:
+            self.references[name].reset()
 
     def view(self, name, pose, shape):
         h, w = shape[:2]
@@ -83,9 +108,11 @@ class Engine:
         try:
             if hasattr(timeline, "timeline"):
                 timeline = timeline.timeline()
+            state["reef"] = self.reef.update(timeline, t)
             pose = timeline.pose(t)
         except Unavailable as exc:
-            self.motion.previous.clear()
+            for name in self.settings:
+                self.missing(name)
             return dict(state, status=str(exc))
         center = vessel_frame(pose, vessel)
         origin = Local(*center)
@@ -121,10 +148,19 @@ class Engine:
                     frame, timeline, at, view, self.profile.cameras[name], item["heave"]
                 )
             except Unavailable as exc:
-                self.motion.previous.pop(name, None)
+                self.missing(name)
                 item.update(status=str(exc))
                 continue
             cfg = self.settings[name]
+            item["zero"] = self.departure[name].check(view, frame, item["flex"])
+            if self.landmarks:
+                if name not in self.references:
+                    self.references[name] = Reference(
+                        self.landmarks, self.ledger, self.profile, name, view.cam
+                    )
+                item["reference"] = self.references[name].observe(
+                    frame, view, item["zero"]
+                )
             optical = view.basis[:, 2]
             yaw = math.degrees(math.atan2(optical[1], optical[0])) % 360
             xy = (origin.ne(view.local.origin) + view.eye[:2]) @ body

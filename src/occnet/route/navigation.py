@@ -150,6 +150,32 @@ class Timeline:
         sources = defaultdict(set)
         for row in messages(path) if rows is None else rows:
             kind = row.get("type", "combined")
+            if kind in ("wind", "stw"):
+                if kind in cfg.sources and str(row.get("src")) != str(
+                    cfg.sources[kind]
+                ):
+                    continue
+                key = "stw" if kind == "stw" else "wind/" + str(row.get("ref"))
+                if key not in (
+                    "stw",
+                    "wind/True(water)",
+                    "wind/True(boat)",
+                    "wind/Apparent",
+                ):
+                    continue
+                try:
+                    t = timestamp(row["timestamp"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                speed = optional_measurement(
+                    row, "stw_kn" if kind == "stw" else "speed_kn"
+                )
+                src = str(row.get("src", ""))
+                if t in samples[key] and samples[key][t][2] != src:
+                    speed = None
+                    src = None
+                samples[key][t] = (speed, optional_measurement(row, "angle_deg"), src)
+                continue
             if kind not in (
                 "position",
                 "gnss",

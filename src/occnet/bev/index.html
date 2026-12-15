@@ -66,6 +66,26 @@
           <div id="position">—</div>
         </article>
       </section>
+      <section class="panel advice" aria-label="출항 점검 및 리핑 참고">
+        <div>
+          출항 영점 · 수평선<b id="zero">대기</b><span id="zeroInfo"></span>
+        </div>
+        <div>
+          해도 기준점 · 카메라별 학습<b id="reference">대기</b
+          ><span id="learnInfo"></span>
+        </div>
+        <div>
+          메인 리핑 · 풍속 기준
+          <select id="reefNow" aria-label="현재 메인 리핑 단계">
+            <option value="">현재 단계 선택</option>
+            <option value="0">풀 메인</option>
+            <option value="1">현재 1단</option>
+            <option value="2">현재 2단</option>
+            <option value="3">현재 3단</option>
+          </select>
+          <b id="reef">대기</b><span id="windInfo"></span>
+        </div>
+      </section>
       <div class="layout">
         <section class="panel map">
           <div class="bar">

@@ -25,9 +25,17 @@ class Vessel:
     draft_m: float
     gnss_frd_m: list
     heave_mode: str = "auto"
+    reef_kn: list[float] = field(default_factory=list)
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if (
+            not isinstance(self.reef_kn, list)
+            or len(self.reef_kn) > 3
+            or not all(type(x) in (float, int) and 0 < x <= 100 for x in self.reef_kn)
+            or any(a >= b for a, b in zip(self.reef_kn, self.reef_kn[1:]))
+        ):
+            raise ValueError("리핑 기준을 1단부터 오름차순으로 입력하세요 (kn).")
         if self.heave_mode not in ("auto", "direct", "gnss", "off"):
             raise ValueError("Invalid heave mode")
         if (

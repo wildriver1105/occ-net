@@ -297,8 +297,80 @@ function motionSource(id, sample) {
       ? "미적용 · " + (reasons[sample.reason] || sample.reason)
       : source[sample.source];
 }
+function advice(cam) {
+  const z = cam?.zero,
+    ref = cam?.reference,
+    w = state.reef;
+  $("zero").textContent =
+    {
+      waiting: "수평선 대기",
+      collecting: "연속 관측 중",
+      moving: "흔들림 안정 대기",
+      aligned: "피치·롤 일치",
+      review: "설치각 확인 필요",
+    }[z?.status] ?? "영상 대기";
+  $("zero").dataset.warn = String(z?.status === "review");
+  $("zeroInfo").textContent =
+    z?.pitch_deg != null
+      ? "편차 " + fmt(z.pitch_deg, 2) + "° / " + fmt(z.roll_deg, 2) + "°"
+      : "선수방위는 별도 확인";
+  $("reference").textContent = ref
+    ? ref.matches +
+      "개 일치" +
+      (ref.error_m != null ? " · 중앙 오차 " + fmt(ref.error_m, 2) + " m" : "")
+    : state.mode === "demo"
+      ? "시연 · 학습 제외"
+      : info?.landmarks
+        ? "영상 대기"
+        : "기준점 해도 미지정";
+  $("learnInfo").textContent = ref
+    ? (ref.live ? "실선" : "읽기 전용") +
+      " · 검증 " +
+      ref.windows +
+      "구간 · " +
+      (ref.applied
+        ? "×" + fmt(ref.range_scale, 3) + " / " + fmt(ref.bearing_deg, 2) + "°"
+        : ref.revision
+          ? "영점 확인 후 적용"
+          : "기록 " + ref.voyages + "항차")
+    : "등대·방파제 기준점 3개 필요";
+  const messages = {
+    unconfigured: "선박별 기준 입력 필요",
+    below: "설정 풍속 미만",
+    no_wind: "진풍속 입력 대기",
+    warming: "풍속 수집 중",
+    missing_stw: "대수속력 대기",
+    mixed_sources: "풍속계 출처 확인",
+    invalid_wind: "풍속 입력 확인",
+    gust: "강풍 감지 · " + w?.peak_level + "단 검토",
+    consider: "메인 " + w?.level + "단 리핑 검토",
+  };
+  const actual = $("reefNow").value;
+  const suggested = w?.status === "gust" ? w.peak_level : w?.level;
+  let message = messages[w?.status] ?? "풍속 대기";
+  if (actual !== "" && suggested != null && +actual >= suggested) {
+    if (suggested === w.thresholds_kn.length)
+      message = "최고 기준 도달 · 세일 플랜 확인";
+    else if (+actual === suggested && suggested > 0)
+      message = "현재 " + actual + "단 · 풍속 기준과 일치";
+    else if (+actual > suggested) message = "설정 기준 이상 리핑 중";
+  }
+  $("reef").textContent = message;
+  $("reef").dataset.warn = String(["consider", "gust"].includes(w?.status));
+  $("windInfo").textContent =
+    w?.wind_kn != null
+      ? (state.mode === "demo" ? "시연 · " : "") +
+        (w.source === "wind/Apparent" ? "추정 진풍 " : "진풍 ") +
+        fmt(w.wind_kn) +
+        " · 단기 최대 " +
+        fmt(w.gust_kn) +
+        " kn"
+      : "리핑 단계는 선장이 판단합니다";
+}
+$("reefNow").onchange = () => advice(state.cameras?.[$("camera").value]);
 function camera() {
   let cam = state.cameras?.[$("camera").value];
+  advice(cam);
   const ok = cam?.status === "ok";
   $("image").hidden = !ok;
   $("empty").hidden = ok;
@@ -444,6 +516,7 @@ function render(s) {
 }
 function config(data) {
   info = data;
+  $("reefNow").value = "";
   $("vessel").textContent = info.profile.vessel.name;
   let choice = $("camera").value;
   const names = Object.keys(info.profile.cameras);
@@ -554,6 +627,19 @@ function profile() {
   field("전장 (m)", v, "length_m");
   field("선폭 (m)", v, "beam_m");
   field("흘수 (m)", v, "draft_m");
+  const reefs = field(
+    "메인 리핑 기준 진풍속 (kn)",
+    { value: v.reef_kn.join(", ") },
+    "value",
+    "text",
+    true,
+  );
+  reefs.parentNode.className = "wide";
+  reefs.placeholder = "선박 기준에 따라 1~3단을 쉼표로 구분";
+  reefs.oninput = () => {
+    v.reef_kn = reefs.value.trim() ? reefs.value.split(",").map(Number) : [];
+  };
+  line("선박 매뉴얼의 진풍속 기준만 입력하세요. 비우면 실선 추천을 끕니다.");
   choice("선체 상하 변위", v, "heave_mode", {
     auto: "자동 · 변위 센서 또는 고정 RTK",
     direct: "변위 센서만",
@@ -887,13 +973,18 @@ function drawRig() {
   label(screen([0, B * 1.23, 0]), "우현 +Y", "#d4ebef");
   const mount = translate(point);
   const ray = (q) =>
-    heel(
-      rotate(
-        rotate(q, ...(correction?.delta_ypr_deg ?? [0, 0, 0])),
-        cam.yaw_deg,
-        cam.pitch_deg,
-        cam.roll_deg,
+    rotate(
+      heel(
+        rotate(
+          rotate(q, ...(correction?.delta_ypr_deg ?? [0, 0, 0])),
+          cam.yaw_deg,
+          cam.pitch_deg,
+          cam.roll_deg,
+        ),
       ),
+      sample?.reference?.bearing_deg ?? 0,
+      0,
+      0,
     );
   const dir = ray([1, 0, 0]),
     end = (r, k) => project(r.map((x, i) => x * k + mount[i]));

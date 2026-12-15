@@ -65,6 +65,17 @@ def render(view, t):
 
 def simulated(profile, t):
     rows = [sample(t + i / 10) for i in range(-2, 3)]
+    for i in range(24):
+        stamp = t - i / 2
+        rows.append(
+            dict(
+                type="wind",
+                timestamp=stamp,
+                ref="True(water)",
+                speed_kn=17 + 7 * math.sin(stamp / 16),
+                angle_deg=45,
+            )
+        )
     timeline = Timeline(None, profile.settings(next(iter(profile.cameras))), rows=rows)
     frames = []
     for idx, name in enumerate(profile.cameras):
@@ -81,7 +92,13 @@ def simulated(profile, t):
         view = View(timeline.pose(t), cam, cfg)
         # Independent physical motion. The estimator only sees the resulting pixels.
         view.eye[2] -= sample(t)["heave_m"]
-        flex = rotation(0, 1.4 * math.sin(t * 1.8 + idx), 1.7 * math.cos(t * 1.4 + idx))
+        # A calm departure interval before the oscillations grow.
+        gain = min(1.0, max(0.0, (t - 5) / 2))
+        flex = rotation(
+            0,
+            gain * 1.4 * math.sin(t * 1.8 + idx),
+            gain * 1.7 * math.cos(t * 1.4 + idx),
+        )
         view.basis = (view.basis[:, [2, 0, 1]] @ flex)[:, [1, 2, 0]]
         model = profile.cameras[name]
         if model.pivot_frd_m is not None:

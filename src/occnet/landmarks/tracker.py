@@ -20,10 +20,9 @@ def dump(data):
     return json.dumps(data, allow_nan=False, ensure_ascii=False) + "\n"
 
 
-class Tracker:
-    def __init__(self, path, profile, out, camera_id, cfg, cam):
+class Matcher:
+    def __init__(self, path, camera_id, cfg, cam):
         self.marks, digest = catalog(path)
-        self.profile = profile
         self.signature = json.loads(
             dump(
                 dict(
@@ -53,43 +52,12 @@ class Tracker:
                 network_sha256=self.detector.sha256,
                 estimate_heading=cfg.landmark_heading,
             )
-        scale = cfg.range_scale
-        if profile and profile.exists():
-            state = json.loads(profile.read_text())
-            scale = number(state["range_scale"])
-            if (
-                state["signature"] != self.signature
-                or abs(scale - cfg.range_scale) > 0.12
-                or not 0.75 <= scale <= 1.25
-            ):
-                raise ValueError(
-                    "Landmark profile does not match this chart, camera or installation"
-                )
+
         self.cfg, self.cam = cfg, cam
-        self.active = np.array([0.0, 0.0, scale])
-        self.start_scale = self.validated_scale = scale
-        self.out = out
-        self.log = (out / "landmarks.jsonl").open("x", buffering=1)
-        self.counts = Counter()
-        self.decisions = Counter()
-        self.previous = None
-        self.saved_scale = scale
-        self.saved = False
-        self.reset()
-
-    def reset(self):
-        self.active[:] = [0, 0, self.validated_scale]
-        self.heading = 0.0
         self.tracks = {}
-        self.window = []
-        self.last_support = None
-        self.prior_scale = None
-        self.last_checked = None
-
-    def missing(self, index, t, reason):
-        self.reset()
-        self.counts["no_pose"] += 1
-        self.log.write(dump(dict(frame=index, timestamp=t, status=reason)))
+        self.counts = Counter()
+        self.active = np.array([0.0, 0.0, cfg.range_scale])
+        self.heading = 0.0
 
     def detect(self, img, view, t):
         rows = {}
@@ -168,6 +136,47 @@ class Tracker:
         self.tracks = seen
         self.counts.update(row["status"] for row in rows.values())
         return rows, samples
+
+
+class Tracker(Matcher):
+    def __init__(self, path, profile, out, camera_id, cfg, cam):
+        super().__init__(path, camera_id, cfg, cam)
+        self.profile = profile
+        scale = cfg.range_scale
+        if profile and profile.exists():
+            state = json.loads(profile.read_text())
+            scale = number(state["range_scale"])
+            if (
+                state["signature"] != self.signature
+                or abs(scale - cfg.range_scale) > 0.12
+                or not 0.75 <= scale <= 1.25
+            ):
+                raise ValueError(
+                    "Landmark profile does not match this chart, camera or installation"
+                )
+        self.active = np.array([0.0, 0.0, scale])
+        self.start_scale = self.validated_scale = scale
+        self.out = out
+        self.log = (out / "landmarks.jsonl").open("x", buffering=1)
+        self.decisions = Counter()
+        self.previous = None
+        self.saved_scale = scale
+        self.saved = False
+        self.reset()
+
+    def reset(self):
+        self.active[:] = [0, 0, self.validated_scale]
+        self.heading = 0.0
+        self.tracks = {}
+        self.window = []
+        self.last_support = None
+        self.prior_scale = None
+        self.last_checked = None
+
+    def missing(self, index, t, reason):
+        self.reset()
+        self.counts["no_pose"] += 1
+        self.log.write(dump(dict(frame=index, timestamp=t, status=reason)))
 
     def update(self, samples, t):
         if len(samples) < 2:
