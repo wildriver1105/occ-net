@@ -4,29 +4,22 @@ from collections import deque
 from contextlib import ExitStack, closing
 import time
 
-from ..capture import CameraRig
-from ..devices import Device
+from ..capture import CameraRig, CaptureConfig
+from .devices import assignments
 from ..farms.stream import recorded_frames
 from .engine import Exposure, Engine
 
 
 def live(receiver, profile, with_video, stop, rate=5):
-    devices = (
-        {
-            n: Device(c.device, n, "other")
-            for n, c in profile.cameras.items()
-            if c.device is not None
-        }
-        if with_video
-        else {}
-    )
+    devices = assignments(profile) if with_video else {}
     if with_video and not devices:
-        raise ValueError("카메라 장치 번호를 입력하세요.")
+        raise ValueError("카메라 설정에서 기기를 배정하세요.")
     lag = max([1.25] + [0.25 - profile.cameras[n].offset_s for n in devices])
     pending = {n: deque(maxlen=72) for n in devices}
     last = {}
     due = 0.0
-    rig = CameraRig(devices)
+    named = any(profile.cameras[n].device_name for n in devices)
+    rig = CameraRig(devices, CaptureConfig(backend="ffmpeg" if named else "auto"))
     try:
         if devices:
             rig.start()

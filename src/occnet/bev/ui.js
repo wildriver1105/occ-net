@@ -936,7 +936,17 @@ function profile() {
     field("롤 (° · 우현 아래 +)", cam, "roll_deg");
     if (!cam.intrinsics) field("수평 화각 (°)", cam, "hfov_deg");
     field("시간 보정 (초)", cam, "offset_s");
-    field("장치 번호", cam, "device", "number", true);
+    const index = field("장치 번호", cam, "device", "number", true);
+    index.min = "0";
+    index.step = "1";
+    const assigned = line(
+      cam.device_name ? "배정 기기 · " + cam.device_name : "",
+    );
+    assigned.hidden = !cam.device_name;
+    index.addEventListener("input", () => {
+      cam.device_name = null;
+      assigned.hidden = true;
+    });
     choice("설치각 보정", cam, "flex_mode", {
       auto: "자동 · 카메라별 센서 또는 수평선",
       horizon: "영상 수평선만",
@@ -968,7 +978,7 @@ function profile() {
     }
   }
   line(
-    "장치 번호가 비어 있으면 실시간 촬영에서 제외됩니다. 시간 보정은 영상 수신 시각에 더합니다.",
+    "기기 검색과 미리보기는 상단 카메라 설정에서 가능합니다. 번호를 직접 바꾸면 이름 연결이 해제됩니다. 빈 번호는 실시간 촬영에서 제외됩니다.",
   );
   let add = line("+ 카메라 추가", "button");
   add.type = "button";
@@ -991,10 +1001,259 @@ function profile() {
   };
   chooseMount();
 }
+// Camera setup uses the same macOS capture devices as live BEV. Discovery
+// never opens a video stream. Only a deliberate preview requests frames.
+let noticeTimeout,
+  inventory = [],
+  scanning,
+  previewRequest,
+  savingDevices = false;
+const devicesOpen = () => $("dialog").open && !$("devicePane").hidden;
+
+function previewMessage(message, kind = "") {
+  const status = $("previewInfo");
+  status.textContent = message;
+  status.dataset.on = kind === "on";
+  status.dataset.error = kind === "error";
+}
+function endPreview(
+  message = "미리보기는 최대 60초 동안 표시되며 저장되지 않습니다.",
+  kind,
+) {
+  previewRequest?.abort();
+  previewRequest = null;
+  $("endPreview").hidden = true;
+  $("sample").hidden = true;
+  $("sample").removeAttribute("src");
+  $("placeholder").hidden = false;
+  for (const btn of $("found").querySelectorAll("button")) {
+    btn.setAttribute("aria-pressed", "false");
+    btn.lastChild.textContent = "미리보기";
+  }
+  previewMessage(message, kind);
+}
+async function deviceRequest(url, body, request) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: request.signal,
+  });
+  if (!response.ok) throw Error((await response.json()).error);
+  return response;
+}
+async function previewDevice(device, button) {
+  const active = button.getAttribute("aria-pressed") === "true";
+  endPreview();
+  if (active) return;
+  const request = (previewRequest = new AbortController());
+  button.setAttribute("aria-pressed", "true");
+  button.lastChild.textContent = "중지";
+  $("endPreview").hidden = false;
+  previewMessage(device.name + " 연결 중…");
+  try {
+    const response = await deviceRequest("/preview", device, request);
+    const reader = response.body
+      .pipeThrough(new TextDecoderStream())
+      .getReader();
+    let pending = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (request !== previewRequest) return;
+      if (done) break;
+      const rows = (pending + value).split("\n");
+      pending = rows.pop();
+      for (const row of rows) {
+        const data = JSON.parse(row);
+        if (data.error) throw Error(data.error);
+        $("sample").src = "data:image/jpeg;base64," + data.frame;
+        $("sample").hidden = false;
+        $("placeholder").hidden = true;
+        previewMessage(device.name + " · 실시간 미리보기 · 저장 안 함", "on");
+      }
+    }
+    endPreview("미리보기가 종료됐습니다. 기기를 선택하면 다시 시작합니다.");
+  } catch (err) {
+    if (request === previewRequest) endPreview(err.message, "error");
+  }
+}
+function deviceBindings() {
+  const box = $("bindings");
+  box.replaceChildren();
+  const used = new Set(),
+    warnings = [];
+  let blocked = false;
+  for (const [mount, cam] of Object.entries(draft.cameras)) {
+    const label = el("label"),
+      meta = el("span"),
+      name = el("strong"),
+      detail = el("small"),
+      select = el("select");
+    const location = {
+      bow: "선수",
+      starboard: "우현",
+      port: "좌현",
+      stern: "선미",
+    }[mount];
+    name.textContent =
+      typeof location === "string" ? location + " · " + mount : mount;
+    detail.textContent =
+      "방위 " + cam.yaw_deg + "° · 높이 " + fmt(-cam.position_frd_m[2]) + " m";
+    meta.append(name, detail);
+    select.setAttribute("aria-label", mount + " 카메라 기기");
+    select.add(new Option("사용 안 함", ""));
+    for (const d of inventory)
+      select.add(new Option("[" + d.index + "] " + d.name, d.index));
+    if (cam.device != null) {
+      const matches = inventory.filter((d) => d.name === cam.device_name);
+      const match =
+        matches.length === 1
+          ? matches[0]
+          : inventory.find(
+              (d) =>
+                d.index === cam.device &&
+                (!cam.device_name || cam.device_name === d.name),
+            );
+      if (!match) {
+        select.add(
+          new Option(
+            "미연결 · " + (cam.device_name || "장치 " + cam.device),
+            "missing",
+            false,
+            true,
+          ),
+        );
+        select.selectedOptions[0].disabled = true;
+        warnings.push(
+          mount + " 기기를 다시 연결하거나 ‘사용 안 함’을 선택하세요.",
+        );
+        blocked = true;
+      } else {
+        select.value = String(match.index);
+        if (used.has(match.index)) {
+          warnings.push("한 기기는 한 위치에만 배정할 수 있습니다.");
+          blocked = true;
+        }
+        used.add(match.index);
+        cam.device = match.index;
+        cam.device_name = match.name;
+      }
+    }
+    select.onchange = () => {
+      const selected = inventory.find((d) => String(d.index) === select.value);
+      cam.device = selected?.index ?? null;
+      cam.device_name = selected?.name ?? null;
+      deviceBindings();
+      box
+        .querySelectorAll("select")
+        [Object.keys(draft.cameras).indexOf(mount)].focus();
+    };
+    label.append(meta, select);
+    box.append(label);
+  }
+  if (new Set(inventory.map((d) => d.name)).size < inventory.length)
+    warnings.push(
+      "이름이 같은 기기는 번호로 구분합니다. 연결 순서가 바뀌면 영상을 다시 확인하세요.",
+    );
+  if (info.mode === "live" && !used.size) {
+    warnings.push("모두 해제하려면 먼저 입력 연결에서 수신을 중지하세요.");
+    blocked = true;
+  }
+  if (["live", "sensor", "replay"].includes(info.mode))
+    warnings.push("저장하면 현재 입력이 다시 시작됩니다.");
+  $("bindingInfo").textContent = warnings.join(" ");
+  $("submit").disabled = blocked || savingDevices || !!scanning;
+}
+async function rescanDevices() {
+  endPreview();
+  const request = (scanning = new AbortController());
+  const found = $("found");
+  $("error").textContent =
+    $("deviceCount").textContent =
+    $("bindingInfo").textContent =
+      "";
+  $("rescan").disabled = $("submit").disabled = true;
+  $("bindings").replaceChildren();
+  found.textContent = "연결된 카메라 검색 중…";
+  if (info.mode === "live")
+    previewMessage(
+      "별도 미리보기는 입력 연결에서 실선 수신을 중지한 후 사용할 수 있습니다.",
+    );
+  try {
+    const devices = await (await deviceRequest("/devices", {}, request)).json();
+    if (request !== scanning) return;
+    inventory = devices;
+    found.replaceChildren();
+    $("deviceCount").textContent = inventory.length + "대";
+    if (!inventory.length) {
+      found.textContent =
+        "카메라가 없습니다. USB 연결, 웹캠 모드, macOS 카메라 권한을 확인한 뒤 다시 검색하세요.";
+    }
+    const roles = {
+      builtin: "내장 카메라",
+      iphone: "연속성 카메라",
+      insta360: "Insta360",
+    };
+    for (const device of inventory) {
+      const button = el("button"),
+        badge = el("span"),
+        meta = el("span"),
+        name = el("strong"),
+        role = el("small"),
+        view = el("span");
+      badge.textContent = String(device.index).padStart(2, "0");
+      name.textContent = device.name;
+      role.textContent = roles[device.role] || "영상 입력";
+      view.textContent = "미리보기";
+      meta.append(name, role);
+      button.type = "button";
+      button.disabled = info.mode === "live";
+      button.setAttribute("aria-pressed", "false");
+      button.append(badge, meta, view);
+      button.onclick = () => previewDevice(device, button);
+      found.append(button);
+    }
+    scanning = null;
+    deviceBindings();
+  } catch (err) {
+    if (request !== scanning) return;
+    scanning = null;
+    found.textContent = "검색 실패 · " + err.message;
+  } finally {
+    if (!scanning) $("rescan").disabled = false;
+  }
+}
+function openDevices() {
+  editing = false;
+  draft = structuredClone(info.profile);
+  $("dialog").className = "deviceDialog";
+  $("model").hidden = $("stop").hidden = true;
+  $("fields").replaceChildren();
+  $("devicePane").hidden = false;
+  $("title").textContent = "카메라 설정";
+  $("submit").textContent = "배정 저장";
+  $("dialog").showModal();
+  $("dialog").scrollTop = 0;
+  rescanDevices();
+}
+$("devices").onclick = openDevices;
+$("rescan").onclick = rescanDevices;
+$("endPreview").onclick = () => endPreview();
+$("dialog").addEventListener("close", () => {
+  scanning?.abort();
+  scanning = null;
+  endPreview();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && previewRequest) endPreview();
+});
+
 let editing = false,
   connection;
 function dialog(edit) {
-  $("dialog").classList.toggle("wideDialog", edit);
+  $("devicePane").hidden = true;
+  $("dialog").className = edit ? "wideDialog" : "";
+  $("submit").disabled = false;
   $("model").hidden = !edit;
   editing = edit;
   $("fields").replaceChildren();
@@ -1043,7 +1302,14 @@ function dialog(edit) {
   if (edit) drawRig();
 }
 async function control(body) {
-  $("submit").disabled = $("stop").disabled = true;
+  const binding = devicesOpen();
+  if (binding) {
+    endPreview();
+    savingDevices = true;
+    $("devicePane").inert = true;
+  }
+  $("notice").hidden = true;
+  $("submit").disabled = $("stop").disabled = $("close").disabled = true;
   try {
     let resp = await fetch("/control", {
       method: "POST",
@@ -1058,17 +1324,43 @@ async function control(body) {
     $("pause").textContent = "표시 일시정지";
     render({ status: "connecting", mode: result.mode });
     $("dialog").close();
+    if (binding) {
+      const count = Object.values(result.profile.cameras).filter(
+        (c) => c.device != null,
+      ).length;
+      $("notice").textContent =
+        "카메라 배정 저장 완료 · " +
+        count +
+        "대" +
+        (count && result.mode !== "live"
+          ? "　실선 영상을 보려면 입력 연결에서 ‘실선 · 카메라’를 선택하세요."
+          : "");
+      $("notice").hidden = false;
+      clearTimeout(noticeTimeout);
+      noticeTimeout = setTimeout(() => ($("notice").hidden = true), 6000);
+    }
   } catch (e) {
     $("error").textContent = e.message;
   } finally {
-    $("submit").disabled = $("stop").disabled = false;
+    savingDevices = false;
+    $("devicePane").inert = false;
+    $("submit").disabled = $("stop").disabled = $("close").disabled = false;
   }
 }
+$("dialog").oncancel = (e) => {
+  if ($("close").disabled) e.preventDefault();
+};
 $("form").onsubmit = (e) => {
   e.preventDefault();
   control(
-    editing
-      ? { profile: draft, mode: info.mode, host: info.host, port: info.port }
+    editing || devicesOpen()
+      ? {
+          profile: draft,
+          mode: info.mode,
+          host: info.host,
+          port: info.port,
+          check_devices: devicesOpen(),
+        }
       : connection,
   );
 };

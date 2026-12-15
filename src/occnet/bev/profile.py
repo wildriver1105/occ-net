@@ -72,6 +72,7 @@ class Camera:
     range_scale: float = 1.0
     flex_mode: str = "auto"
     pivot_frd_m: list | None = None
+    device_name: str | None = None
 
     def __post_init__(self):
         if self.flex_mode not in ("auto", "direct", "horizon", "off"):
@@ -82,6 +83,13 @@ class Camera:
             type(self.device) is not int or self.device < 0
         ):
             raise ValueError("Invalid device index")
+        if self.device_name is not None and (
+            self.device is None
+            or not isinstance(self.device_name, str)
+            or not self.device_name.strip()
+            or len(self.device_name) > 512
+        ):
+            raise ValueError("카메라 이름과 장치 번호를 확인하세요.")
         if (
             not -3 <= self.offset_s <= 3
             or not -90 <= self.pitch_deg <= 90
@@ -135,7 +143,7 @@ class Profile:
             cam = Camera(**values)
             if cam.device is not None:
                 if cam.device in used:
-                    raise ValueError("Duplicate device index")
+                    raise ValueError("같은 카메라를 여러 위치에 배정할 수 없습니다.")
                 used.add(cam.device)
             if cam.intrinsics:
                 cam.intrinsics = str((folder / cam.intrinsics).resolve())

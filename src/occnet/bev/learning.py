@@ -24,11 +24,14 @@ def fingerprint(profile, name, signature):
         }
         if not sensors["sources"]:
             del sensors["sources"]
+    camera = asdict(profile.cameras[name])
+    if camera["device_name"] is None:
+        del camera["device_name"]  # Preserve existing installation fingerprints.
     config = dict(
         version=1,
         vessel=boat,
         optics=signature,
-        camera=asdict(profile.cameras[name]),
+        camera=camera,
         sensors=sensors,
     )
     # A JS round trip through the installation editor turns e.g. 4.0 into 4.

@@ -15,7 +15,7 @@ import time
 
 import yaml
 
-from . import demo
+from . import demo, devices
 from .profile import Profile
 from .engine import Engine
 from .learning import Ledger
@@ -97,6 +97,7 @@ class Dashboard:
         self.voyage_id = voyage_id
         self.trim_endpoint = None
         self.lock = threading.RLock()
+        self.preview_lock = threading.Lock()
         self.stop = threading.Event()
         self.worker = None
         self.mode = "stop"
@@ -148,6 +149,11 @@ class Dashboard:
                 raise ValueError("녹화 파일을 지정하세요.")
             if mode in ("live", "sensor"):
                 host, port = gateway(req["host"], req["port"])
+            if mode == "live":
+                if not self.preview_lock.acquire(timeout=2):
+                    raise ValueError("카메라 미리보기를 종료한 뒤 다시 시도하세요.")
+                self.preview_lock.release()
+            candidate = self.profile
             if "profile" in req:
                 candidate = Profile.parse(req["profile"])
                 known = {
@@ -163,6 +169,17 @@ class Dashboard:
                 rays = candidate.lens_corners()
                 for name in self.videos:
                     candidate.settings(name)
+                if req.get("check_devices"):
+                    resolved = devices.assignments(candidate)
+                    if any(
+                        candidate.cameras[n].device != d.index
+                        for n, d in resolved.items()
+                    ):
+                        raise ValueError("장치 번호가 바뀌었습니다. 다시 검색하세요.")
+            if mode == "live" and not any(
+                c.device is not None for c in candidate.cameras.values()
+            ):
+                raise ValueError("카메라 설정에서 기기를 먼저 배정하세요.")
             self.close()
             if "profile" in req:
                 path = self.out / "vessel.yaml"
@@ -188,6 +205,19 @@ class Dashboard:
             self.set_state(dict(status="connecting"))
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
+
+    def preview(self, req):
+        with self.lock:
+            if self.mode == "live" and self.worker and self.worker.is_alive():
+                raise ValueError("실선 카메라 수신을 먼저 중지하세요.")
+            if not self.preview_lock.acquire(timeout=2):
+                raise ValueError(
+                    "다른 미리보기가 실행 중입니다. 잠시 후 다시 시도하세요."
+                )
+        try:
+            yield from devices.preview(req.get("index"), req.get("name"))
+        finally:
+            self.preview_lock.release()
 
     def reef_action(self, req):
         """Record a crew observation without reconnecting or commanding equipment."""
@@ -366,6 +396,23 @@ def handler(app):
                 f"localhost:{self.server.server_port}",
             )
 
+        def stream_preview(self, req):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.connection.settimeout(3)
+            try:
+                with closing(app.preview(req)) as frames:
+                    try:
+                        for frame in frames:
+                            self.wfile.write(encode(frame) + b"\n")
+                    except ValueError as exc:
+                        self.wfile.write(encode(dict(error=str(exc))) + b"\n")
+            except OSError:
+                pass  # Browser closed the dialog or disconnected.
+
         def do_GET(self):
             if not self.valid():
                 return self.send_error(403)
@@ -386,7 +433,7 @@ def handler(app):
         def do_POST(self):
             if (
                 not self.valid()
-                or self.path not in ("/control", "/reef")
+                or self.path not in ("/control", "/reef", "/devices", "/preview")
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get_content_type() != "application/json"
             ):
@@ -399,6 +446,10 @@ def handler(app):
                 if not isinstance(req, dict):
                     raise ValueError("Expected settings")
                 encode(req)
+                if self.path == "/devices":
+                    return self.respond(encode([asdict(d) for d in devices.scan()]))
+                if self.path == "/preview":
+                    return self.stream_preview(req)
                 if self.path == "/reef":
                     app.reef_action(req)
                     return self.respond(encode(dict(queued=True)))

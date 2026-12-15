@@ -28,6 +28,12 @@
             /></svg
           >입력 연결
         </button>
+        <button id="devices">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="5" width="14" height="14" rx="3" />
+            <path d="M16 10l6-4v12l-6-4z" /></svg
+          >카메라 설정
+        </button>
         <button id="settings">
           <svg viewBox="0 0 24 24">
             <path d="M3 6h6m4 0h8M3 18h10m4 0h4M3 12h2m4 0h12" />
@@ -45,63 +51,7 @@
         <span class="push"></span><span id="clock"></span>
         <button id="pause">표시 일시정지</button>
       </div>
-      <section class="metrics" aria-label="실시간 자세">
-        <article>
-          <div>선수 방위 <small>HDG · 진북</small></div>
-          <output id="hdg">—</output
-          ><canvas id="compass" aria-label="방위계"></canvas>
-        </article>
-        <article>
-          <div>좌우 기울기 <small>ROLL</small></div>
-          <output id="roll">—</output
-          ><canvas id="rc" aria-label="롤 변화"></canvas>
-        </article>
-        <article>
-          <div>상하 기울기 <small>PITCH</small></div>
-          <output id="pitch">—</output
-          ><canvas id="pc" aria-label="피치 변화"></canvas>
-        </article>
-        <article>
-          <div>선체 중심 <small>WGS84</small></div>
-          <div id="position">—</div>
-        </article>
-      </section>
-      <section class="panel advice" aria-label="출항 점검 및 리핑 참고">
-        <div>
-          출항 영점 · 수평선<b id="zero">대기</b><span id="zeroInfo"></span>
-        </div>
-        <div>
-          해도 기준점 · 카메라별 학습<b id="reference">대기</b
-          ><span id="learnInfo"></span>
-        </div>
-        <div>
-          메인 리핑 · 항해 참고
-          <select id="reefNow" aria-label="현재 메인 리핑 단계">
-            <option value="">현재 단계 선택</option>
-            <option value="0">풀 메인</option>
-            <option value="1">현재 1단</option>
-            <option value="2">현재 2단</option>
-            <option value="3">현재 3단</option>
-          </select>
-          <b id="reef">대기</b><span id="windInfo"></span>
-        </div>
-      </section>
-      <section class="panel trial" aria-label="선박별 리핑 학습">
-        <div class="trialBar">
-          <strong>리핑 전후 비교</strong>
-          <span id="trialData"></span>
-          <span class="push"></span>
-          <button id="trialStart" hidden></button>
-          <button id="trialCancel" hidden>비교 취소</button>
-        </div>
-        <div class="trialBar">
-          <span id="trialStatus"></span>
-          <span id="trialHistory"></span>
-        </div>
-        <div id="linePosition"></div>
-        <div id="trialChange"></div>
-        <div id="trialError" role="alert"></div>
-      </section>
+      <div id="notice" role="status" hidden></div>
       <div class="layout">
         <section class="panel map">
           <div class="bar">
@@ -171,19 +121,119 @@
             <div id="packets"></div>
           </section>
         </aside>
+        <section class="metrics" aria-label="실시간 자세">
+          <article>
+            <div>선수 방위 <small>HDG · 진북</small></div>
+            <output id="hdg">—</output
+            ><canvas id="compass" aria-label="방위계"></canvas>
+          </article>
+          <article>
+            <div>좌우 기울기 <small>ROLL</small></div>
+            <output id="roll">—</output
+            ><canvas id="rc" aria-label="롤 변화"></canvas>
+          </article>
+          <article>
+            <div>상하 기울기 <small>PITCH</small></div>
+            <output id="pitch">—</output
+            ><canvas id="pc" aria-label="피치 변화"></canvas>
+          </article>
+          <article>
+            <div>선체 중심 <small>WGS84</small></div>
+            <div id="position">—</div>
+          </article>
+        </section>
       </div>
+      <section class="panel advice" aria-label="출항 점검 및 리핑 참고">
+        <div>
+          출항 영점 · 수평선<b id="zero">대기</b><span id="zeroInfo"></span>
+        </div>
+        <div>
+          해도 기준점 · 카메라별 학습<b id="reference">대기</b
+          ><span id="learnInfo"></span>
+        </div>
+        <div>
+          메인 리핑 · 항해 참고
+          <select id="reefNow" aria-label="현재 메인 리핑 단계">
+            <option value="">현재 단계 선택</option>
+            <option value="0">풀 메인</option>
+            <option value="1">현재 1단</option>
+            <option value="2">현재 2단</option>
+            <option value="3">현재 3단</option>
+          </select>
+          <b id="reef">대기</b><span id="windInfo"></span>
+        </div>
+      </section>
+      <section class="panel trial" aria-label="선박별 리핑 학습">
+        <div class="trialBar">
+          <strong>리핑 전후 비교</strong>
+          <span id="trialData"></span>
+          <span class="push"></span>
+          <button id="trialStart" hidden></button>
+          <button id="trialCancel" hidden>비교 취소</button>
+        </div>
+        <div class="trialBar">
+          <span id="trialStatus"></span>
+          <span id="trialHistory"></span>
+        </div>
+        <div id="linePosition"></div>
+        <div id="trialChange"></div>
+        <div id="trialError" role="alert"></div>
+      </section>
       <footer>
         관측·검증 전용　/　표시가 없는 곳은 미확인 영역입니다.　/　조타 명령을
         전송하지 않습니다.
       </footer>
     </main>
-    <dialog id="dialog">
+    <dialog id="dialog" aria-labelledby="title">
       <form id="form">
         <div class="bar">
           <h2 id="title"></h2>
           <span class="push"></span
           ><button id="close" type="button" aria-label="닫기">닫기</button>
         </div>
+        <section id="devicePane" hidden>
+          <div class="deviceGrid">
+            <div>
+              <div class="bar">
+                <h3>연결된 기기 <span id="deviceCount"></span></h3>
+                <span class="push"></span>
+                <button type="button" id="rescan">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" /></svg
+                  >다시 검색
+                </button>
+              </div>
+              <div id="found" role="status"></div>
+            </div>
+            <div>
+              <div class="bar">
+                <h3>영상 미리보기</h3>
+                <span class="push"></span>
+                <button id="endPreview" type="button" hidden>
+                  미리보기 중지
+                </button>
+              </div>
+              <div class="video">
+                <img id="sample" alt="선택한 장치의 실시간 영상" hidden />
+                <div id="placeholder">
+                  <svg viewBox="0 0 48 48" aria-hidden="true">
+                    <path d="M16 6H6v10m26-10h10v10M6 32v10h10m16 0h10V32" />
+                    <circle cx="24" cy="24" r="10" />
+                    <circle cx="24" cy="24" r="4" />
+                  </svg>
+                  <span>확인할 기기를 선택하세요</span>
+                </div>
+              </div>
+              <p id="previewInfo" role="status"></p>
+            </div>
+          </div>
+          <h3>설치 위치별 기기 배정</h3>
+          <div id="bindings"></div>
+          <p>
+            위치와 설치각은 3D 선박 설정에서 변경합니다. 실선 영상은 입력
+            연결에서 ‘실선 · 카메라’를 선택해 시작하세요.
+          </p>
+        </section>
         <div class="columns">
           <div id="model" hidden>
             <div class="bar">
@@ -212,6 +262,7 @@
         </div>
         <div id="error" role="alert"></div>
         <div class="bar">
+          <span id="bindingInfo" role="status"></span>
           <button type="button" id="stop">수신 중지</button
           ><span class="push"></span
           ><button class="primary" id="submit"></button>
