@@ -292,6 +292,13 @@ article canvas {
 #trialError {
   color: var(--amber);
 }
+#linePosition:not(:empty) {
+  margin-top: 7px;
+  color: var(--mint);
+}
+#linePosition[data-wait="true"] {
+  color: var(--amber);
+}
 @media (max-width: 850px) {
   .advice {
     grid-template-columns: 1fr;

@@ -53,6 +53,8 @@ def latest(timeline, t):
             k = row["type"]
             if k == "mast":
                 k = "mast/" + str(row.get("camera", ""))
+            if k == "trim":
+                k = "trim/" + str(row.get("name", ""))
             if k in result or (
                 k in timeline.cfg.sources
                 and str(row.get("src")) != str(timeline.cfg.sources[k])
@@ -93,6 +95,7 @@ class Dashboard:
         self.route = ecef(read_route(route)) if route else None
         self.landmarks = landmarks
         self.voyage_id = voyage_id
+        self.trim_endpoint = None
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.worker = None
@@ -201,6 +204,10 @@ class Dashboard:
                 raise ValueError("실선 입력과 현재 리핑 상태를 다시 확인하세요.")
             action = req.get("action")
             level = req.get("level")
+            if self.profile.vessel.reef_sensors and action != "cancel":
+                raise ValueError(
+                    "자동 인식 중에는 수동으로 리핑 단계를 변경할 수 없습니다."
+                )
             if action == "set":
                 if level is not None and (
                     type(level) is not int or not 0 <= level <= 3
@@ -287,7 +294,11 @@ class Dashboard:
                     return
                 cfg = next(iter(engine.settings.values()))
                 with connected(
-                    self.host, self.port, cfg, session / "gateway.jsonl"
+                    self.host,
+                    self.port,
+                    cfg,
+                    session / "gateway.jsonl",
+                    trim_endpoint=self.trim_endpoint,
                 ) as receiver:
                     with closing(
                         live(receiver, self.profile, self.mode == "live", self.stop)
@@ -304,6 +315,8 @@ class Dashboard:
         except Empty:
             action = None
         state = engine.process(frames, timeline, t, action=action)
+        if getattr(timeline, "trim_failure", None):
+            state["trim_failure"] = timeline.trim_failure
         state["session"] = self.session
         if engine.trials.ledger:
             state["voyage"] = engine.trials.ledger.voyage

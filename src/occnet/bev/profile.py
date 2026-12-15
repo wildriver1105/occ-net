@@ -9,6 +9,7 @@ import yaml
 
 from ..geometry import CameraModel
 from ..route.projection import Settings, pixel_rays
+from .reef_position import validate_positions
 
 
 def vector(x):
@@ -27,6 +28,7 @@ class Vessel:
     heave_mode: str = "auto"
     reef_kn: list[float] = field(default_factory=list)
     reef_plan: str = "main"
+    reef_sensors: dict = field(default_factory=dict)
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
@@ -43,6 +45,7 @@ class Vessel:
             or any(a >= b for a, b in zip(self.reef_kn, self.reef_kn[1:]))
         ):
             raise ValueError("리핑 기준을 1단부터 오름차순으로 입력하세요 (kn).")
+        validate_positions(self.reef_sensors)
         if self.heave_mode not in ("auto", "direct", "gnss", "off"):
             raise ValueError("Invalid heave mode")
         if (

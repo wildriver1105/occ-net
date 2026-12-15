@@ -65,6 +65,25 @@ def render(view, t):
 
 def simulated(profile, t):
     rows = [sample(t + i / 10) for i in range(-2, 3)]
+    for name, spec in profile.vessel.reef_sensors.items():
+        # Simulated travel is generated only for configured channels. The detector
+        # receives the same individual trim packets as on a live TCP connection.
+        step = (t / 60) % (2 * (len(spec["marks"]) - 1))
+        step = min(step, 2 * (len(spec["marks"]) - 1) - step)
+        a = min(int(step), len(spec["marks"]) - 2)
+        fraction = min(1, max(0, (step - a - 0.75) * 5))
+        lo, hi = spec["marks"][a : a + 2]
+        rows.append(
+            dict(
+                type="trim",
+                name=name,
+                timestamp=t,
+                unit=spec.get("unit", "mm"),
+                src=profile.sensors.get("sources", {}).get("trim/" + name, "demo"),
+                zero_id=spec.get("zero_id", ""),
+                value=lo + (hi - lo) * fraction,
+            )
+        )
     rows.extend(
         [
             dict(type="stw", timestamp=t, stw_kn=6.4 + 0.4 * math.sin(t / 8)),

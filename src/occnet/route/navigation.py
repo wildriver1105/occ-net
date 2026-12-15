@@ -160,6 +160,33 @@ class Timeline:
         sources = defaultdict(set)
         for row in messages(path) if rows is None else rows:
             kind = row.get("type", "combined")
+            if kind == "trim":
+                name = row.get("name")
+                if not isinstance(name, str) or not name.startswith("main."):
+                    continue
+                key = "trim/" + name
+                src = str(row.get("src", ""))
+                if key in cfg.sources and str(cfg.sources[key]) != src:
+                    continue
+                try:
+                    t = timestamp(row["timestamp"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                value = optional_measurement(row, "value")
+                if (
+                    row.get("valid", True) is not True
+                    or row.get("zero_valid", True) is not True
+                    or isinstance(row.get("value"), bool)
+                    or t in samples[key]
+                ):
+                    value = None
+                samples[key][t] = (
+                    value,
+                    row.get("unit"),
+                    src,
+                    str(row.get("zero_id", "")),
+                )
+                continue
             if isinstance(kind, str) and kind in SAILING_FIELDS:
                 if kind in cfg.sources and str(row.get("src")) != str(
                     cfg.sources[kind]

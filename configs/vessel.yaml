@@ -8,6 +8,7 @@ vessel:
   heave_mode: auto  # auto / direct / gnss (experimental) / "off"
   reef_kn: []  # Vessel-specific true wind thresholds for reefs 1–3, in knots.
   reef_plan: main  # Change when changing the mainsail or headsail combination.
+  reef_sensors: {}  # Empty = manual. Register measured positions in 3D settings.
   gnss_frd_m: [-3.0, 0.4, -2.0]
 sensors:
   max_gap_s: 1.5

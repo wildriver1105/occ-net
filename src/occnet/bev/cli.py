@@ -15,6 +15,10 @@ def dashboard(
         None, help="Local SeaTalk gateway IPv4, initially sensors only"
     ),
     gateway_port: int = typer.Option(11050, min=1, max=65535),
+    trim_host: str | None = typer.Option(
+        None, help="Optional separate local IPv4 TCP trim sensor stream"
+    ),
+    trim_port: int = typer.Option(11051, min=1, max=65535),
     video: list[str] | None = typer.Option(
         None, help="Repeat --video bow=path.mp4 for each camera"
     ),
@@ -38,7 +42,7 @@ def dashboard(
     import cv2
     import yaml
     from .profile import Profile
-    from .server import Dashboard, handler
+    from .server import Dashboard, handler, gateway
 
     try:
         cv2.setNumThreads(1)
@@ -66,6 +70,8 @@ def dashboard(
         if voyage_id is not None and (not voyage_id.strip() or videos):
             raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
+        if trim_host:
+            app.trim_endpoint = gateway(trim_host, trim_port)
         with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:
             try:
                 app.control(

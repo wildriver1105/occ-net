@@ -372,17 +372,74 @@ function advice(cam) {
       : "리핑 단계는 선장이 판단합니다";
 }
 let recording = false;
+const lineNames = {
+  "main.halyardPosition": "할야드 위치",
+  "main.reefLineLength": "리프 라인 길이",
+  "main.reef1Length": "1단 전용 라인",
+  "main.reef2Length": "2단 전용 라인",
+  "main.reef3Length": "3단 전용 라인",
+};
 function trialView() {
   const s = state.sailing,
     p = s?.point,
     leg = s?.leg,
     a = s?.learned;
   const live = ["live", "sensor"].includes(state.mode);
-  if (live) $("reefNow").value = s?.stage ?? "";
-  $("reefNow").disabled = paused || recording || (live && (!s || !!s.trial));
+  const sensor = s?.sensor;
+  if (live || sensor) $("reefNow").value = s?.stage ?? "";
+  $("reefNow").disabled =
+    !!sensor || paused || recording || (live && (!s || !!s.trial));
+  const reason = {
+    stable: sensor?.stage === 0 ? "풀 메인" : sensor?.stage + "단",
+    confirming: "연속 표본 확인 중",
+    moving: "전환 중",
+    unmatched: "기준 위치 불일치",
+    invalid: "원점 또는 값 확인",
+    unit: "단위 확인",
+    source: "송신원·원점 변경",
+    missing: "입력 대기",
+    skew: "센서 시간차 초과",
+    gap: "수신 간격 초과",
+    timeout: "전환 시간 초과",
+  };
+  $("linePosition").dataset.wait = String(
+    sensor?.status !== "stable" || !!state.trim_failure,
+  );
+  $("linePosition").textContent = state.trim_failure
+    ? "라인 센서 연결 오류 · 다시 연결하세요"
+    : sensor
+      ? [
+          "위치 추정 · " + (reason[sensor.status] ?? "확인 중"),
+          ...Object.entries(sensor.values).map(
+            ([name, value]) =>
+              lineNames[name] +
+              " " +
+              fmt(value, 1) +
+              (state.vessel.reef_sensors[name].unit === "pct" ? "%" : " mm"),
+          ),
+        ].join("　")
+      : "";
+  const change = s?.last_transition;
+  if (sensor && change && !state.trim_failure) {
+    const showLevel = (n) => (n === 0 ? "풀 메인" : n + "단");
+    const stamp = (t) =>
+      t > 1e9
+        ? new Date(t * 1000).toLocaleTimeString("ko-KR", { hour12: false })
+        : fmt(t, 1) + "초";
+    $("linePosition").textContent +=
+      "　최근 전환 " +
+      showLevel(change.previous) +
+      " → " +
+      showLevel(change.stage) +
+      " · " +
+      stamp(change.started) +
+      " ~ " +
+      stamp(change.finished);
+  }
   const start = $("trialStart"),
     cancel = $("trialCancel");
-  start.hidden = !live || !s || (!!s.trial && s.phase !== "changing");
+  start.hidden =
+    !!sensor || !live || !s || (!!s.trial && s.phase !== "changing");
   cancel.hidden = !live || !s?.trial;
   const active = s?.phase === "changing";
   const canStart =
@@ -432,11 +489,17 @@ function trialView() {
     conditions: "전후 조건 불일치",
     timeout: "비교 시간 초과",
     gap: "입력 중단",
+    position_lost: "라인 위치 변경 또는 수신 중단",
+    no_baseline: "리핑 전 안정 구간 부족",
+    unverified_move: "해제·단계 건너뜀 또는 이동 근거 부족",
+    cancelled: "비교 취소",
   };
   let status = phases[s?.phase] ?? "센서 대기";
   if (s && ["collecting", "after"].includes(s.phase))
     status += " · " + s.samples + "개 표본";
-  if (live && s && !s.trial && s.stage == null)
+  if (sensor && sensor.stage == null && s.phase !== "engine")
+    status = "자동 인식 대기";
+  if (live && s && !sensor && !s.trial && s.stage == null)
     status = "순수 세일링 중에만 현재 단계를 선택하세요 · " + status;
   $("trialStatus").textContent = live
     ? status
@@ -765,6 +828,61 @@ function choice(text, obj, key, options) {
   label.append(text, select);
   $("fields").append(label);
 }
+function reefPositions(v) {
+  const settings = (v.reef_sensors ??= {});
+  line("리핑 위치 자동 인식", "h3");
+  line(
+    "센서가 없으면 수동 기록을 사용합니다. 풀 메인부터 각 단계의 실측값을 순서대로 입력하세요. 등록한 모든 센서가 일치해야 합니다.",
+  );
+  for (const [name, spec] of Object.entries(settings)) {
+    line(lineNames[name] + " · " + name, "h3");
+    spec.unit ??= "mm";
+    choice("단위", spec, "unit", { mm: "mm", pct: "%" });
+    field("허용 오차", spec, "tolerance");
+    const marks = field(
+      "단계별 위치 · 쉼표로 구분",
+      { value: spec.marks.join(", ") },
+      "value",
+      "text",
+    );
+    marks.parentNode.className = "wide";
+    marks.oninput = () => {
+      spec.marks = marks.value
+        .split(",")
+        .map((v) => (v.trim() ? Number(v) : null));
+    };
+    const zero = field(
+      "원점 ID (선택)",
+      { id: spec.zero_id ?? "" },
+      "id",
+      "text",
+      true,
+    );
+    zero.oninput = () => {
+      spec.zero_id = zero.value.trim();
+    };
+    const remove = line("센서 제외", "button");
+    remove.type = "button";
+    remove.onclick = () => {
+      delete settings[name];
+      profile();
+    };
+  }
+  const add = el("select");
+  add.setAttribute("aria-label", "리핑 위치 센서 추가");
+  add.add(new Option("+ 위치 센서 추가", ""));
+  for (const [name, label] of Object.entries(lineNames))
+    if (!settings[name]) add.add(new Option(label, name));
+  if (add.options.length > 1) {
+    add.className = "wide";
+    $("fields").append(add);
+    add.onchange = () => {
+      if (!add.value) return;
+      settings[add.value] = { unit: "mm", tolerance: null, marks: [] };
+      profile();
+    };
+  }
+}
 function profile() {
   $("fields").replaceChildren();
   let v = draft.vessel;
@@ -792,6 +910,7 @@ function profile() {
     "text",
   ).parentNode.className = "wide";
   line("메인이나 앞돛 조합이 바뀌면 새 이름을 사용하세요.");
+  reefPositions(v);
   choice("선체 상하 변위", v, "heave_mode", {
     auto: "자동 · 변위 센서 또는 고정 RTK",
     direct: "변위 센서만",

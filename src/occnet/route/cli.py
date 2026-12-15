@@ -126,6 +126,7 @@ def save_messages(stream, output):
             "stw",
             "rudder",
             "rudder_load",
+            "trim",
             "wave",
             "engine",
             "variation",

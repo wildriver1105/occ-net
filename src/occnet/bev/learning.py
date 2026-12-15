@@ -14,12 +14,22 @@ def fingerprint(profile, name, signature):
     boat = asdict(profile.vessel)
     boat.pop("reef_kn")
     boat.pop("reef_plan")
+    boat.pop("reef_sensors")
+    sensors = profile.sensors.copy()
+    if sensors.get("sources"):
+        sensors["sources"] = {
+            k: v
+            for k, v in sensors["sources"].items()
+            if not str(k).startswith("trim/")
+        }
+        if not sensors["sources"]:
+            del sensors["sources"]
     config = dict(
         version=1,
         vessel=boat,
         optics=signature,
         camera=asdict(profile.cameras[name]),
-        sensors=profile.sensors,
+        sensors=sensors,
     )
     # A JS round trip through the installation editor turns e.g. 4.0 into 4.
     numeric = json.loads(json.dumps(config, allow_nan=False), parse_int=float)

@@ -6,7 +6,7 @@ import socket
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 import cv2
 
@@ -21,17 +21,18 @@ class Receiver:
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.rows = deque(maxlen=8192)
         self.held = {}
         self.failure = None
+        self.trim_failure = None
+        self.separate_trim = False
         self.anchor = time.time() - time.monotonic()
 
-    def receive(self, sock, log):
+    def receive(self, sock, log, trim_only=False):
         try:
             with sock.makefile("rb") as stream:
                 for line in stream:
-                    t = time.monotonic() + self.anchor
                     try:
                         row = json.loads(line)
                     except ValueError:
@@ -50,17 +51,33 @@ class Receiver:
                         "stw",
                         "rudder",
                         "rudder_load",
+                        "trim",
                         "wave",
                         "engine",
                         "depth",
                     ):
                         continue
-                    row["timestamp"] = t
-                    log.write(json.dumps(row) + "\n")
-                    self.append(row)
-            self.failure = "gateway_disconnected"
+                    if self.separate_trim and (row["type"] == "trim") != trim_only:
+                        continue
+                    if row["type"] == "trim":
+                        try:
+                            json.dumps(row, allow_nan=False)
+                        except ValueError:
+                            row = dict(
+                                type="trim", name=str(row.get("name", "")), valid=False
+                            )
+                    # Serialize both readers against the same monotonic clock and log.
+                    with self.lock:
+                        row["timestamp"] = time.monotonic() + self.anchor
+                        log.write(json.dumps(row) + "\n")
+                        self.append(row)
+            failure = "trim_disconnected" if trim_only else "gateway_disconnected"
         except OSError as exc:
-            self.failure = str(exc)
+            failure = str(exc)
+        if trim_only:
+            self.trim_failure = failure
+        else:
+            self.failure = failure
 
     def append(self, row):
         # A fresh variation may postdate the exposure being processed. Retain
@@ -94,25 +111,41 @@ class Receiver:
 
 
 @contextmanager
-def connected(host, port, cfg, output):
+def connected(host, port, cfg, output, *, trim_endpoint=None):
     receiver = Receiver(cfg)
-    with (
-        socket.create_connection((host, port), timeout=5) as sock,
-        output.open("x", buffering=1) as log,
-    ):
-        sock.settimeout(5)
-        reader = threading.Thread(
-            target=receiver.receive, args=(sock, log), daemon=True
-        )
-        reader.start()
+    receiver.separate_trim = trim_endpoint is not None
+    with ExitStack() as stack:
+        sockets = [
+            stack.enter_context(socket.create_connection((host, port), timeout=5))
+        ]
+        if trim_endpoint:
+            try:
+                sockets.append(
+                    stack.enter_context(
+                        socket.create_connection(trim_endpoint, timeout=3)
+                    )
+                )
+            except OSError as exc:
+                receiver.trim_failure = str(exc)
+        log = stack.enter_context(output.open("x", buffering=1))
+        readers = []
+        for i, sock in enumerate(sockets):
+            sock.settimeout(5)
+            reader = threading.Thread(
+                target=receiver.receive, args=(sock, log, i == 1), daemon=True
+            )
+            reader.start()
+            readers.append(reader)
         try:
             yield receiver
         finally:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            reader.join(6)
+            for sock in sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            for reader in readers:
+                reader.join(6)
 
 
 def live_frames(receiver, index, name, rate, lag, offset):

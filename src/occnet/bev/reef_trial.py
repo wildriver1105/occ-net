@@ -1,4 +1,4 @@
-"""Compare sailing legs around a confirmed reef. Never infer the crew's action."""
+"""Compare sailing legs around a crew-confirmed or calibrated sensor transition."""
 
 from bisect import bisect_right
 from collections import defaultdict, deque
@@ -11,6 +11,7 @@ import numpy as np
 
 from ..route.navigation import Unavailable, delta
 from ..sail.calibrate import true_wind
+from .reef_position import Positions
 
 WINDOW = 40
 SETTLE = 45
@@ -224,6 +225,12 @@ def identity(profile):
         list(map(float, v.reef_kn)),
         profile.sensors.get("sources", {}),
     ]
+    if v.reef_sensors:
+        sensors = {
+            name: dict({"unit": "mm", "zero_id": ""}, **spec)
+            for name, spec in v.reef_sensors.items()
+        }
+        data.append(json.loads(json.dumps(sensors), parse_int=float))
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -244,6 +251,13 @@ class Trials:
         self.last_leg = None
         self.reason = "collecting"
         self.revision = 0
+        self.positions = (
+            Positions(profile.vessel.reef_sensors)
+            if profile.vessel.reef_sensors
+            else None
+        )
+        self.departure_leg = None
+        self.last_transition = None
         if ledger and ledger.live:
             self.history = [
                 (v, n, json.loads(case))
@@ -275,6 +289,41 @@ class Trials:
             self.stage = None
         self.clear("collecting")
 
+    def automatic(self, timeline, t, limits, cancel):
+        status = self.positions.update(timeline, t)
+        level = status["stage"]
+        event = status.get("event")
+        if status.get("departed"):
+            self.departure_leg = self.last_leg if not self.pending else None
+        if cancel or self.positions.motion is None and event is None:
+            self.departure_leg = None
+        if cancel or self.stage != level:
+            self.revision += 1
+            self.stage = level
+            if self.pending:
+                self.last = dict(status="cancelled" if cancel else "position_lost")
+            self.pending = None
+            self.clear("collecting")
+        if event:
+            if level != event["previous"]:
+                self.last_transition = event
+            before = self.departure_leg
+            self.departure_leg = None
+            if not cancel and event["eligible"] and before and level <= len(limits):
+                self.pending = dict(
+                    stage=level,
+                    started=event["started"],
+                    finished=event["finished"],
+                    before=before,
+                    sensor=event,
+                )
+                self.last = None
+            elif level != event["previous"]:
+                self.last = dict(
+                    status="no_baseline" if event["eligible"] else "unverified_move"
+                )
+        return status
+
     def complete(self, t):
         event = self.pending
         self.pending = None
@@ -287,6 +336,8 @@ class Trials:
         comparison.update(
             reef_started=event["started"], reef_finished=event["finished"]
         )
+        if "sensor" in event:
+            comparison["sensor"] = event["sensor"]
         self.last = dict(status="compared", stage=self.stage, **comparison)
         if self.ledger and self.ledger.live:
             with self.ledger.db as db:
@@ -314,7 +365,11 @@ class Trials:
                 self.stage = None
                 self.revision += 1
         self.last_t = t
-        if action:
+        sensor = None
+        if self.positions:
+            cancel = action == ("cancel", None, self.revision)
+            sensor = self.automatic(timeline, t, limits, cancel)
+        elif action:
             name, level, revision = action
             if revision == self.revision and (name != "start" or self.last_leg):
                 self.action(name, level, t)
@@ -331,7 +386,11 @@ class Trials:
             if pose is None:
                 raise Unavailable("pose")
             point = observe(timeline, t, pose, lift, wind)
-            if not waiting and (self.next_sample is None or t >= self.next_sample):
+            if (
+                not waiting
+                and (not sensor or self.stage is not None)
+                and (self.next_sample is None or t >= self.next_sample)
+            ):
                 self.next_sample = math.floor(t) + 1
                 self.rows.append(point)
                 while t - self.rows[0]["t"] > WINDOW:
@@ -346,8 +405,11 @@ class Trials:
                     self.complete(t)
         except Unavailable as exc:
             self.clear(str(exc))
+            if self.positions and str(exc) in ("engine", "pose"):
+                self.departure_leg = None
             if (self.pending or self.stage is not None) and str(exc) == "engine":
-                self.action("cancel", None, t)
+                if not self.positions or self.pending:
+                    self.action("cancel", None, t)
                 self.last = dict(status="engine")
         phase = self.reason
         if self.pending:
@@ -370,6 +432,8 @@ class Trials:
                 learned.pop("level")
         return dict(
             stage=self.stage,
+            sensor=sensor,
+            last_transition=self.last_transition,
             phase=phase,
             revision=self.revision,
             point=point,

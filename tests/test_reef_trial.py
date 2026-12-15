@@ -39,8 +39,9 @@ class TrialTest(unittest.TestCase):
         post_wave=1,
         proxy=False,
         engine=False,
+        trim=(),
     ):
-        rows = []
+        rows = list(trim)
         for t in range(-12, 151):
             reduced = t >= 66
             for i in range(5):
@@ -169,6 +170,75 @@ class TrialTest(unittest.TestCase):
                 )
             ) as ledger:
                 self.assertFalse(Trials(profile, ledger).history)
+
+    def test_sensor_labelled_learning_without_crew_actions(self):
+        self.profile.vessel.reef_sensors = {
+            "main.halyardPosition": dict(marks=[2000, 1100, 100], tolerance=35),
+            "main.reefLineLength": dict(marks=[10, 90, 170], tolerance=5),
+        }
+
+        def run(trip, drop=None, replay=False):
+            messages = []
+            for i in range(151):
+                amount = max(0, min(1, (i - 50) / 12))
+                messages.append(
+                    dict(
+                        type="trim",
+                        name="main.halyardPosition",
+                        unit="cm",
+                        value=200 - 90 * amount,
+                        timestamp=i,
+                    )
+                )
+                if i != drop:
+                    messages.append(
+                        dict(
+                            type="trim",
+                            name="main.reefLineLength",
+                            unit="mm",
+                            value=10 + 80 * amount,
+                            timestamp=i,
+                        )
+                    )
+                else:
+                    messages.append(
+                        dict(
+                            type="trim",
+                            name="main.reefLineLength",
+                            unit="mm",
+                            value=90,
+                            timestamp=i,
+                            zero_valid=False,
+                        )
+                    )
+            timeline = self.log(trim=messages)
+            with closing(
+                Ledger(
+                    self.root / "zero.sqlite3",
+                    self.profile.vessel.name,
+                    live=not replay,
+                    voyage=trip,
+                )
+            ) as ledger:
+                engine = Engine(self.profile)
+                engine.trials = Trials(self.profile, ledger)
+                return [engine.process([], timeline, t) for t in range(151)]
+
+        for trip in ("a", "b", "c"):
+            states = run(trip)
+            self.assertEqual(states[50]["sailing"]["stage"], 0)
+            self.assertIsNone(states[55]["sailing"]["stage"])
+            self.assertEqual(states[66]["sailing"]["stage"], 1)
+            final = states[-1]["sailing"]
+            self.assertEqual(final["saved"], 1)
+            self.assertEqual(final["last"]["reef_started"], 51)
+            self.assertEqual(final["last"]["reef_finished"], 62)
+            self.assertTrue(final["last"]["sensor"]["eligible"])
+        trial = run("d", 80)
+        self.assertEqual(trial[49]["reef"]["status"], "learned")
+        self.assertEqual(trial[-1]["sailing"]["saved"], 0)
+        self.assertEqual(run("e", 57)[-1]["sailing"]["saved"], 0)
+        self.assertEqual(run("replay", replay=True)[-1]["sailing"]["saved"], 0)
 
     def test_conditions_engine_and_negative_results(self):
         self.assertEqual(
