@@ -101,6 +101,26 @@ def ms(start, end):
     return round(1000 * (end - start), 2)
 
 
+def surface_summary(rows):
+    records = [o for r in rows for o in r.get("objects", [])]
+    return dict(
+        raw_buoys=sum(r.get("raw_buoys", 0) for r in rows),
+        rejected_buoys=sum(r.get("rejected_buoys", 0) for r in rows),
+        confirmed_buoys=sum(r.get("confirmed_buoys", 0) for r in rows),
+        visibility_holds=sum(r.get("visibility", "ok") != "ok" for r in rows),
+        obstacle_tracks={
+            kind: len(
+                {
+                    o["id"]
+                    for o in records
+                    if o["status"] == "obstacle" and o["kind"] == kind
+                }
+            )
+            for kind in ("buoy", "floating", "unknown")
+        },
+    )
+
+
 def summary(rows, total, elapsed):
     stats = {}
     for key in ("decode_ms", "wait_ms", "ai_ms", "route_ms", "pack_ms", "server_ms"):
@@ -121,6 +141,7 @@ def summary(rows, total, elapsed):
         timing=stats,
         routes=sum(bool(r["pixels"]) for r in rows),
         detours=sum(r["detour"] for r in rows),
+        surface=surface_summary(rows),
     )
 
 

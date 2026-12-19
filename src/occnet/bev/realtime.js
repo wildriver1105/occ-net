@@ -13,16 +13,20 @@ const realtime = (() => {
     "수면 불확실·육지",
     "하늘",
     "선박 후보",
-    "난간 가림",
-    "부표 후보",
+    "선체·자막 가림",
+    "부표 추정",
+    "부유물",
+    "미확인",
   ];
   const colors = [
     [57, 223, 202, 42],
     [255, 180, 82, 80],
     [0, 0, 0, 0],
     [181, 139, 255, 150],
-    [125, 186, 255, 160],
+    [125, 186, 255, 54],
     [255, 243, 90, 150],
+    [168, 238, 104, 78],
+    [241, 246, 255, 94],
   ];
   const conflict = [255, 56, 72, 224];
   const hint =
@@ -52,6 +56,111 @@ const realtime = (() => {
       ctx.fillStyle = color;
       ctx.fill();
     } else ctx.stroke();
+  }
+  const visibility = {
+    ok: "관측 중",
+    dark: "저조도",
+    glare: "과노출",
+    blur: "흐림",
+    little_water: "수면 부족",
+    low_contrast: "낮은 대비",
+  };
+  const kindName = { buoy: "부표 신호", floating: "부유물", unknown: "미확인" };
+  const decisions = {
+    pending: "검토 중",
+    watch: "관찰",
+    obstacle: "장애물 추정",
+    uncertain: "판단 보류",
+    lost: "일시 가림",
+  };
+  const swatch = (o) =>
+    o.kind === "floating"
+      ? "#a8ee68"
+      : o.kind === "buoy" && o.status === "obstacle"
+        ? "#fff35a"
+        : "#f1f6ff";
+  const visibleObjects = (r) =>
+    r.objects
+      .filter((o) => o.hits >= 2 || o.blocked)
+      .sort(
+        (a, b) =>
+          Number(b.status === "obstacle") - Number(a.status === "obstacle") ||
+          Number(b.blocked) - Number(a.blocked) ||
+          b.hits - a.hits,
+      );
+  function selectedObject(r) {
+    if (!point) return;
+    return visibleObjects(r).find((o) => {
+      const [x, y, w, h] = o.box;
+      return (
+        point[0] >= x - 3 &&
+        point[0] <= x + w + 3 &&
+        point[1] >= y - 3 &&
+        point[1] <= y + h + 3
+      );
+    });
+  }
+  function describe(o) {
+    const range =
+      o.distance_m == null ? "거리 미정" : fixed(o.distance_m, 2) + " m";
+    const width =
+      o.width_m == null ? "폭 미정" : "폭 " + fixed(o.width_m, 2) + " m";
+    return `#${o.id} ${kindName[o.kind]} · ${decisions[o.status]} · ${range} · ${width}`;
+  }
+  function drawTracks(r) {
+    const objects = visibleObjects(r),
+      selected = selectedObject(r);
+    const list = by("Objects");
+    list.replaceChildren();
+    if (!by("Tracks").checked) return;
+    ctx.save();
+    ctx.font = "bold 15px system-ui";
+    for (const o of objects) {
+      const [x, y, w, h] = o.box.map((n) => n * 1.7);
+      const colour = swatch(o);
+      ctx.setLineDash(o.status === "obstacle" ? [] : [5, 4]);
+      ctx.beginPath();
+      ctx.ellipse(
+        x + w / 2,
+        y + h / 2,
+        Math.max(10, w * 0.55),
+        Math.max(8, h * 0.68),
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#07151eb0";
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = colour;
+      ctx.stroke();
+      const label = "#" + o.id,
+        tx = Math.min(1020, Math.max(3, x)),
+        ty = Math.max(19, y - 9);
+      ctx.fillStyle = "#06131ee6";
+      ctx.fillRect(tx, ty - 17, ctx.measureText(label).width + 10, 21);
+      ctx.fillStyle = colour;
+      ctx.fillText(label, tx + 5, ty);
+    }
+    ctx.restore();
+    const focus = selected
+      ? [selected, ...objects.filter((o) => o !== selected)]
+      : objects;
+    for (const o of focus.slice(0, 3)) {
+      const button = document.createElement("button");
+      button.style.setProperty("--swatch", swatch(o));
+      button.setAttribute("aria-pressed", o === selected);
+      button.textContent = describe(o);
+      button.onclick = () => {
+        freeze(true);
+        point = o.contact;
+        repaint();
+      };
+      list.append(button);
+    }
+    if (objects.length > 3)
+      list.append("외 " + (objects.length - 3) + "건 · 영상 선택");
   }
   function repaint() {
     if (!active) return;
@@ -86,6 +195,7 @@ const realtime = (() => {
       }
       ctx.restore();
     }
+    drawTracks(r);
     if (point) {
       const [x, y] = point;
       const j = (y * 640 + x) * 4,
@@ -99,6 +209,19 @@ const realtime = (() => {
             : "직진 폭 겹침 미표시 · 제외";
       by("Point").textContent =
         `#${r.frame} · 판정 격자 (${x}, ${y}) · ${labels[kind]} · ${text} · 수면 ${raw[j + 1]}/255 (기준 220) · 선박 ${raw[j + 2]}/255 (기준 48)`;
+      const obj = selectedObject(r);
+      if (obj)
+        by("Point").textContent =
+          describe(obj) +
+          " · " +
+          obj.hits +
+          "회 관측 · " +
+          (obj.blocked ? "경로 제외" : "관찰 중") +
+          (obj.sensitivity_m == null
+            ? ""
+            : " · 접점 2픽셀 변화 시 거리 차이 " +
+              fixed(obj.sensitivity_m, 2) +
+              " m");
       ctx.beginPath();
       ctx.arc((x + 0.5) * 1.7, (y + 0.5) * 1.7, 9, 0, 2 * Math.PI);
       ctx.strokeStyle = "#041520";
@@ -152,6 +275,11 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     mask.putImageData(tint, 0, 0);
     active = { photo, raw, r };
     repaint();
+    by("Counts").textContent =
+      (r.visibility === "ok"
+        ? ""
+        : visibility[r.visibility] + " · 경로 보류 · ") +
+      `부표 신호 ${r.raw_buoys} → 추정 ${r.confirmed_buoys} · 장애물 추정 ${r.objects.filter((o) => o.status === "obstacle").length}건`;
     by("Time").textContent = `${fixed(r.t_s)} s · #${r.frame}`;
     by("Seek").value = index;
     by("Pose").textContent = `${r.position.map((v) => fixed(v, 6)).join(", ")}
@@ -196,20 +324,20 @@ ${r.reach_m ? "표시 끝 " + fixed(r.reach_m) + " m · 편차 " + fixed(r.offse
     if (!value) point = null;
     if (active) stats(active.r);
   }
-  by("Path").onchange = by("Mask").onchange = repaint;
+  by("Tracks").onchange = by("Path").onchange = by("Mask").onchange = repaint;
   by("Freeze").onclick = () => {
     freeze(!frozen);
     if (!frozen) show(frames.length - 1);
   };
-  by("Leaf").onclick = () => {
-    const idx = frames.findIndex((r) => r.frame >= 146);
-    if (idx < 0) return;
-    freeze(true);
-    // Exact cell on the orange fleck, only for this exposure. Never reuse
-    // a pixel selection on a different frame if the server skipped it.
-    point = frames[idx].frame === 146 ? [114, 237] : null;
-    show(idx);
-  };
+  const bookmarks = { Leaf: 146, Tree: 245, Raft: 395 };
+  for (const [id, idx] of Object.entries(bookmarks))
+    by(id).onclick = () => {
+      const target = frames.findIndex((r) => r.frame >= idx);
+      if (target < 0) return;
+      freeze(true);
+      point = id === "Leaf" && frames[target].frame === 146 ? [114, 237] : null;
+      show(target);
+    };
   by("Seek").oninput = () => {
     freeze(true);
     point = null;
@@ -246,7 +374,9 @@ ${r.reach_m ? "표시 끝 " + fixed(r.reach_m) + " m · 편차 " + fixed(r.offse
     report = meta = null;
     display = [];
     freeze(false);
-    by("Leaf").disabled = by("Seek").disabled = by("Freeze").disabled = true;
+    for (const key of Object.keys(bookmarks)) by(key).disabled = true;
+    by("Counts").textContent = by("Objects").textContent = "";
+    by("Seek").disabled = by("Freeze").disabled = true;
     by("Seek").max = by("Seek").value = 0;
     for (const key of ["Time", "Pose", "Route", "Stats", "Report"])
       by(key).textContent = "";
@@ -285,7 +415,8 @@ ${r.reach_m ? "표시 끝 " + fixed(r.reach_m) + " m · 편차 " + fixed(r.offse
               "입력 예정 시각부터 서버의 영상 준비 및 브라우저 표시까지 측정 중 · 시험용, 조타 금지";
           } else if (msg.type === "frame") {
             frames.push(msg);
-            if (msg.frame >= 146) by("Leaf").disabled = false;
+            for (const [id, idx] of Object.entries(bookmarks))
+              if (msg.frame >= idx) by(id).disabled = false;
             by("Seek").max = frames.length - 1;
             by("Seek").disabled = by("Freeze").disabled = false;
             if (!frozen) await show(frames.length - 1, true);

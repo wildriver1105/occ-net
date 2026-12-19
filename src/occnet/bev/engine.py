@@ -14,6 +14,7 @@ from ..route.projection import View, rotation
 from .motion import Motion, heave
 from .destination import direct, WaterTrack, paint_band
 from .foreground import RailTracker
+from .surface import SurfaceTracker, GRID
 from .route_view import CameraChoice, plan_mask, overlay
 from .reef import Reef
 from .reef_trial import Trials
@@ -77,6 +78,7 @@ class Engine:
         self.route = route
         self.scene = scene
         self.water = {n: WaterTrack() for n in profile.cameras}
+        self.surfaces = {n: SurfaceTracker() for n in profile.cameras}
         self.rails = {n: RailTracker() for n in profile.cameras}
         self.choices = {k: CameraChoice() for k in ("raw", "level")}
         self.limits = Limits()
@@ -95,6 +97,7 @@ class Engine:
     def missing(self, name):
         self.water[name] = WaterTrack()
         self.rails[name] = RailTracker()
+        self.surfaces[name] = SurfaceTracker()
         self.motion.previous.pop(name, None)
         self.departure[name] = Departure()
         if name in self.references:
@@ -201,15 +204,42 @@ class Engine:
             if self.scene is not None and frame.hits is None:
                 h, w = image.shape[:2]
                 maps = cv2.resize(self.scene.predict(image), (640, 360))
-                own, hidden = self.rails[name].update(maps, frame.time, image)
+                _, hidden = self.rails[name].update(maps, frame.time, image)
 
-                def onboard(hit):
-                    x, y = int(hit.u * 640 / w), int(hit.v * 360 / h)
-                    return 0 <= x < 640 and 0 <= y < 360 and own[y, x]
-
-                hits = [hit for hit in hits if not onboard(hit)]
+                contacts = [
+                    (int(hit.u * 640 / w), int(hit.v * 360 / h)) for hit in hits
+                ]
+                small = cv2.resize(image, GRID, interpolation=cv2.INTER_AREA)
+                obstacles, verified, surface = self.surfaces[name].update(
+                    view, frame.time, small, maps, hidden, contacts
+                )
+                item.update(surface)
+                hits = [hits[i] for i in verified]
                 item["ignored_buoy_hits"] = detected - len(hits)
-                hidden |= (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48)
+                hidden |= (
+                    (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48) | (obstacles > 0)
+                )
+                if surface["visibility"] != "ok":
+                    hidden[:] = True
+                for obj in surface["objects"]:
+                    if obj["hits"] < 2 or obj["kind"] == "buoy":
+                        continue
+                    x, y, bw, bh = obj["box"]
+                    color = (
+                        (60, 90, 255)
+                        if obj["status"] == "obstacle"
+                        else (220, 220, 220)
+                    )
+                    cv2.ellipse(
+                        image,
+                        (int((x + bw / 2) * w / 640), int((y + bh / 2) * h / 360)),
+                        (max(5, int(bw * w / 1280)), max(5, int(bh * h / 720))),
+                        0,
+                        0,
+                        360,
+                        color,
+                        2,
+                    )
             positioned = project_contacts(view, hits, self.limits)
             exposure_origin = Local(*vessel_frame(at, vessel))
             ref = view.local.ne(exposure_origin.origin)
@@ -217,17 +247,12 @@ class Engine:
             if destination is not None and route is not None:
                 _, active = direct(exposure_origin, at.heading, destination)
             if active is not None and destination is not None and hidden is not None:
-                blocked = hidden.astype(np.uint8)
-                for hit in hits:
-                    cv2.circle(
-                        blocked, (int(hit.u * 640 / w), int(hit.v * 360 / h)), 8, 1, -1
-                    )
                 path = self.water[name].update(
                     frame.time,
                     view,
                     ref,
                     active[1],
-                    blocked > 0,
+                    hidden,
                     vessel.beam_m,
                     vessel.length_m,
                 )

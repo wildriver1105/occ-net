@@ -638,9 +638,23 @@ function camera() {
   $("mountView").textContent = mount
     ? `설치 위치 (m) · 전후 ${fmt(mount.position_frd_m[0])} / 좌우 ${fmt(mount.position_frd_m[1])} · 상대 방위 ${fmt(mount.yaw_deg)}°` +
       (cam?.ignored_buoy_hits != null
-        ? ` · 선체 제외 ${cam.ignored_buoy_hits}건`
+        ? ` · 부표 신호 중 미채택 ${cam.ignored_buoy_hits}건 · 장애물 추정 ${cam.objects?.filter((o) => o.status === "obstacle").length ?? 0}건`
         : "")
     : "";
+  if (cam?.objects) {
+    const nearest = cam.objects
+      .filter((o) => o.status === "obstacle")
+      .sort((a, b) => a.distance_m - b.distance_m)[0];
+    if (cam.visibility !== "ok")
+      $("mountView").textContent += " · 시야 불량, 경로 보류";
+    else if (nearest) {
+      const type = { floating: "부유물", unknown: "미확인", buoy: "부표" }[
+        nearest.kind
+      ];
+      $("mountView").textContent +=
+        ` · #${nearest.id} ${type} 약 ${fmt(nearest.distance_m, 1)} m · 폭 ${fmt(nearest.width_m, 2)} m`;
+    }
+  }
   const goal = state.destination;
   $("goalReadout").hidden = !goal;
   if (goal)

@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from occnet.bev.canoe import (
-    BUOY,
     CONFLICT,
     RAIL,
     SKY,
@@ -76,11 +75,10 @@ class CanoeTest(unittest.TestCase):
         own = np.zeros(maps.shape[:2], bool)
         hidden = own.copy()
         own[21, 4] = hidden[21, 4] = True
-        result = classify(maps, own, hidden, [(4, 21), (30, 21)])
+        result = classify(maps, hidden)
         self.assertEqual(result[1, :4].tolist(), [WATER, UNCERTAIN, VESSEL, SKY])
         self.assertEqual(result[21, 4], RAIL)
         self.assertEqual(result[21, 5], WATER)
-        self.assertEqual(result[21, 38], BUOY)
         self.assertEqual(result[21, 39], WATER)
 
     def test_only_overlap_with_straight_strip_is_highlighted(self):

@@ -1170,3 +1170,39 @@ form > .bar:last-child {
     grid-row: 3;
   }
 }
+
+.rtLegend span:nth-of-type(7)::before {
+  background: #a8ee68;
+}
+.rtLegend span:nth-of-type(8)::before {
+  background: #f1f6ff;
+}
+.rtReview,
+#rtObjects {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.rtReview button,
+#rtObjects button {
+  min-height: 30px;
+  font-size: 13px;
+  padding: 4px 8px;
+}
+#rtCounts {
+  color: var(--muted);
+  margin-left: auto;
+}
+#rtObjects button {
+  border-left: 3px solid var(--swatch);
+}
+#rtObjects button[aria-pressed="true"] {
+  color: white;
+  background: #20565a;
+}
+#rtObjects:empty {
+  display: none;
+}

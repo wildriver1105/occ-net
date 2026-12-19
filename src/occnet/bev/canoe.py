@@ -9,6 +9,7 @@ from ..route.navigation import Pose, ecef
 from ..route.projection import View, Settings
 from .destination import direct, WaterTrack, cross_sections
 from .foreground import RailTracker
+from .surface import SurfaceTracker, GRID
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class Reading:
     pose: Pose
     view: View
     ne: np.ndarray
+    occlusion: np.ndarray | None = None
 
     @property
     def position(self):
@@ -81,13 +83,14 @@ def samples(folder):
     water = WATER_Z
     cfg = Settings(height_m=1, hfov_deg=lens.hfov_deg)
     readings = []
+    occlusion = canoe_occlusion()
     for i, (lat, lon) in enumerate(gps):
         pose = Pose(lat, lon, heading[i], *angles[i, 1:])
         v = View(pose, lens, cfg)
         v.basis = basis[i, [1, 0, 2]].copy()
         v.basis[2] *= -1
         v.eye = np.r_[cam[i, [2, 1]] - hull[i, [2, 1]], water - cam[i, 3]]
-        readings.append(Reading(int(cam[i, 0]), pose, v, hull[i, [2, 1]]))
+        readings.append(Reading(int(cam[i, 0]), pose, v, hull[i, [2, 1]], occlusion))
     return readings
 
 
@@ -96,14 +99,11 @@ WATER, UNCERTAIN, SKY, VESSEL, RAIL, BUOY = range(6)
 CONFLICT = 8
 
 
-def classify(maps, own, hidden, buoys):
+def classify(maps, hidden):
     labels = np.where(maps[:, :, 0] < 220, UNCERTAIN, WATER).astype(np.uint8)
     labels[(maps[:, :, 2] >= 128) & (labels != WATER)] = SKY
     labels[maps[:, :, 1] >= 48] = VESSEL
     labels[hidden] = RAIL
-    for x, y in buoys:
-        if not own[y, x]:
-            cv2.circle(labels, (x, y), 8, BUOY, -1)
     return labels
 
 
@@ -125,20 +125,49 @@ def straight_conflicts(view, target, labels):
     labels[(strip > 0) & (labels != WATER)] |= CONFLICT
 
 
+def canoe_occlusion():
+    """Static camera overlay and bow outline, specific to this CANOE recording."""
+    mask = np.zeros((360, 640), np.uint8)
+    cv2.rectangle(mask, (0, 315), (356, 359), 1, -1)
+    cv2.fillPoly(
+        mask,
+        [
+            np.array(
+                [[203, 359], [327, 267], [333, 252], [386, 252], [388, 270], [539, 359]]
+            )
+        ],
+        1,
+    )
+    return mask.astype(bool)
+
+
 class Calculation:
     def __init__(self, first, destination):
         self.first = first
         self.destination = destination
         self.tracker = RailTracker()
+        self.surface = SurfaceTracker()
         self.track = WaterTrack()
 
     def update(self, i, reading, im, maps, buoys):
         view = reading.view
-        own, hidden = self.tracker.update(maps, reading.utc_us / 1e6, im)
-        labels = classify(maps, own, hidden, buoys)
+        _, hidden = self.tracker.update(maps, reading.utc_us / 1e6, im)
+        if reading.occlusion is not None:
+            hidden |= reading.occlusion
+        labels = classify(maps, hidden)
+        surface = {}
+        if im is not None:
+            small = cv2.resize(im, GRID, interpolation=cv2.INTER_AREA)
+            objects, _, surface = self.surface.update(
+                view, reading.utc_us / 1e6, small, maps, hidden, buoys
+            )
+            labels[objects > 0] = objects[objects > 0]
+        elif buoys:
+            raise ValueError("Contact validation requires the original frame")
         info, route = direct(view.local, reading.pose.heading, self.destination)
         target = view.local.ne(ecef(self.destination))
         info.update(
+            **surface,
             frame=i,
             t_s=(reading.utc_us - self.first.utc_us) / 1e6,
             utc_us=reading.utc_us,
@@ -155,9 +184,13 @@ class Calculation:
             uv = view.project(np.array([[*target, 0.0]]))[0]
             if np.isfinite(uv).all():
                 info["aim"] = uv.tolist()
-            path = self.track.update(
-                info["t_s"], view, np.zeros(2), route[1], labels != WATER, 1.2, 2.0
-            )
+            if surface.get("visibility", "ok") != "ok":
+                self.track = WaterTrack()
+                path = None
+            else:
+                path = self.track.update(
+                    info["t_s"], view, np.zeros(2), route[1], labels != WATER, 1.2, 2.0
+                )
             if path:
                 info.update(
                     pixels=path["pixels"].tolist(),
@@ -169,6 +202,6 @@ class Calculation:
                 )
             straight_conflicts(view, target, labels)
         info["conflicts"] = np.bincount(
-            labels[labels >= CONFLICT] - CONFLICT, minlength=6
+            labels[labels >= CONFLICT] - CONFLICT, minlength=8
         ).tolist()
         return info, labels
