@@ -644,12 +644,17 @@ $("goalForm").onsubmit = (e) => {
 };
 $("clearGoal").onclick = () => changeGoal(true);
 let pendingModes = null;
+let modeError = null;
 const modeButtons = { power: $("powerMode"), sail: $("sailMode") };
 function showModes() {
   const modes = pendingModes ?? state.propulsion ?? ["power"];
   for (const [key, button] of Object.entries(modeButtons)) {
     button.disabled = !!pendingModes || !state.session || paused;
     button.setAttribute("aria-pressed", String(modes.includes(key)));
+  }
+  if (modeError && modeError.session === state.session) {
+    $("modeNote").textContent = modeError.message;
+    return;
   }
   $("modeNote").textContent =
     modes.includes("sail") && !state.vessel?.polar
@@ -664,6 +669,9 @@ function showModes() {
 }
 for (const [key, button] of Object.entries(modeButtons))
   button.onclick = async () => {
+    if (pendingModes || paused || !state?.session) return;
+    const session = state.session;
+    modeError = null;
     const modes = state.propulsion ?? ["power"];
     pendingModes = Object.keys(modeButtons).filter((k) =>
       k === key ? !modes.includes(k) : modes.includes(k),
@@ -674,12 +682,12 @@ for (const [key, button] of Object.entries(modeButtons))
     try {
       await deviceRequest(
         "/propulsion",
-        { session: state.session, modes: pendingModes },
+        { session, modes: pendingModes },
         new AbortController(),
       );
-      state.propulsion = pendingModes;
+      if (state.session === session) state.propulsion = pendingModes;
     } catch (e) {
-      $("modeNote").textContent = e.message;
+      modeError = { session, message: "경로 선택 실패 · " + e.message };
     } finally {
       pendingModes = null;
       showModes();

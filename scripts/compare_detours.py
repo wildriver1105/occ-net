@@ -11,10 +11,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from occnet.bev.canoe import Calculation, Scenario, WATER, samples
+from occnet.bev.canoe import Calculation, Scenario, TEST_POLAR, WATER, samples
 
 
-def compare(folder, baseline, scenario=Scenario()):
+def check_clearance(route, labels, i, mode):
+    a, b = np.array(route["outer"])
+    poly = np.floor(np.vstack((a, b[::-1])) * 640 / 2048).astype(np.int32)
+    footprint = np.zeros_like(labels)
+    cv2.fillPoly(footprint, [poly], 1)
+    if np.any(labels[footprint != 0] != WATER):
+        raise ValueError(f"{mode} clearance violation at frame {i}")
+
+
+def compare(folder, baseline, scenario=Scenario(), polar=None):
     video = folder / "cam.mp4"
     cache = folder / "detection"
     data = json.loads((cache / "inference.json").read_text())
@@ -26,11 +35,13 @@ def compare(folder, baseline, scenario=Scenario()):
     ):
         raise ValueError("Video mismatch")
     readings = samples(folder)
-    calc = Calculation(readings[0], readings[-1].position, scenario)
+    calc = Calculation(readings[0], readings[-1].position, scenario, polar)
     previous = -1
     sample = {}
     result = Counter()
     methods = Counter()
+    sail_methods = Counter()
+    sail_sample = {}
     gained, lost = [], []
     cap = cv2.VideoCapture(str(video))
     try:
@@ -64,6 +75,25 @@ def compare(folder, baseline, scenario=Scenario()):
                 methods[new["method"]] += 1
                 if before != after:
                     (gained if after else lost).append(i)
+                if polar is not None:
+                    sail = new["sail"]
+                    shown = bool(sail["pixels"])
+                    result["sail_routes"] += shown
+                    result["both"] += shown and after
+                    sail_methods[
+                        sail["sailing"]["action"] if shown else sail["method"]
+                    ] += 1
+                    if shown:
+                        check_clearance(sail, labels, i, "sail")
+                        turn = sail["maneuver"]
+                        radius = turn["min_radius_m"]
+                        if turn["peak_yaw_dps"] > scenario.limits.yaw_dps + 1e-9 or (
+                            radius is not None
+                            and radius < scenario.limits.radius_m - 1e-9
+                        ):
+                            raise ValueError(f"Sail turn limit violation at frame {i}")
+                        if 470 <= i <= 475 and not sail_sample:
+                            sail_sample = dict(frame=i, **sail["sailing"])
                 if not after:
                     continue
                 details = new["maneuver"]
@@ -77,12 +107,7 @@ def compare(folder, baseline, scenario=Scenario()):
                         k: new[k]
                         for k in ("frame", "side", "reach_m", "offset_m", "maneuver")
                     }
-                a, b = np.array(new["outer"])
-                poly = np.floor(np.vstack((a, b[::-1])) * 640 / 2048).astype(np.int32)
-                footprint = np.zeros_like(labels)
-                cv2.fillPoly(footprint, [poly], 1)
-                if np.any(labels[footprint != 0] != WATER):
-                    raise ValueError(f"Clearance violation at frame {i}")
+                check_clearance(new, labels, i, "power")
     finally:
         cap.release()
     if (
@@ -90,7 +115,7 @@ def compare(folder, baseline, scenario=Scenario()):
         or result["before"] != report["routes"]
     ):
         raise ValueError("Incomplete baseline")
-    return dict(
+    output = dict(
         result,
         scenario=asdict(scenario) if scenario else None,
         methods=methods,
@@ -98,6 +123,9 @@ def compare(folder, baseline, scenario=Scenario()):
         lost=lost,
         sample=sample,
     )
+    if polar is not None:
+        output.update(sail_methods=sail_methods, sail_sample=sail_sample)
+    return output
 
 
 if __name__ == "__main__":
@@ -105,7 +133,11 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path, help="A completed out/bev/canoe-* run")
     parser.add_argument("--folder", type=Path, default=Path("out/destination-trial"))
     defaults = Scenario()
-    parser.add_argument("--geometry-only", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--geometry-only", action="store_true")
+    modes.add_argument(
+        "--sail", action="store_true", help="Also evaluate the CANOE test polar"
+    )
     parser.add_argument("--radius-m", type=float, default=defaults.limits.radius_m)
     parser.add_argument("--wind-kn", type=float, default=defaults.wind_kn)
     parser.add_argument("--wind-from-deg", type=float, default=defaults.wind_from_deg)
@@ -124,4 +156,5 @@ if __name__ == "__main__":
         )
     )
     cv2.setNumThreads(1)
-    print(json.dumps(compare(args.folder, args.baseline, scenario)))
+    polar = TEST_POLAR if args.sail else None
+    print(json.dumps(compare(args.folder, args.baseline, scenario, polar)))
