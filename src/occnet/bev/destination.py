@@ -8,6 +8,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from ..route.navigation import ecef
 from .detour import choose
+from .debris import exclude
 from .maneuver import plan
 from .sailing import plan_sail
 
@@ -242,6 +243,7 @@ class WaterTrack:
         length,
         *,
         objects=(),
+        clusters=(),
         heading=None,
         motion=None,
         polar=None,
@@ -252,6 +254,7 @@ class WaterTrack:
             or not np.array_equal(target, self.target)
         ):
             self.previous = None
+        hidden = exclude(hidden, clusters, "sail" if polar is not None else "power")
         if polar is not None:
             if motion is None or heading is None:
                 path, self.method = None, "missing_motion"

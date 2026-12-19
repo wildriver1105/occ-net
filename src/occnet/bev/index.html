@@ -273,7 +273,10 @@
           >
             범주
           </button>
-          <small>중복 선택 가능</small>
+          <label
+            >항차
+            <select id="rtSequence"></select
+          ></label>
           <span class="push"></span>
           <label
             >시험 진풍향
@@ -334,19 +337,23 @@
           ><span>부유물</span><span>미확인</span>
         </div>
         <div class="rtReview">
+          <button id="rtZone" disabled>감김 후보 찾기</button>
           <button id="rtLeaf" disabled>물가 14.6초</button>
           <button id="rtTree" disabled>나무 24.5초</button>
           <button id="rtRaft" disabled>부유물 39.5초</button>
           <button id="rtBypass" disabled>우회 47.0초</button>
           <span id="rtCounts"></span>
         </div>
+        <div id="rtZoneInfo"></div>
         <div id="rtObjects"></div>
         <div id="rtPoint" role="status"></div>
         <div id="rtReport"></div>
         <p>
-          실선은 장애물 추정, 점선은 관찰 또는 보류입니다. 거리는 카메라에서
-          수면 접점까지, 폭은 화면에 보이는 부분의 추정치입니다. 위험도는 회피
-          우선순위이며 통항 가능 여부와 수심은 확인되지 않았습니다.
+          주황 실선은 기주, 청록 점선은 범주 감김 회피 경계입니다. 재질은 영상
+          추정이며 밀도는 군집 안에서 물체가 덮은 수면의 비율입니다. 거리는
+          카메라에서 수면 접점까지, 폭은 화면에 보이는 부분의 추정치입니다.
+          위험도는 회피 우선순위이며 통항 가능 여부와 수심은 확인되지
+          않았습니다.
         </p>
       </section>
       <video

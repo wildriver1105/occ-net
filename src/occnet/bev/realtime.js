@@ -1,5 +1,50 @@
 "use strict";
 // Repaint only from an exposure's own decoded image, class map and projected path.
+const debrisView = (() => {
+  const names = {
+    vegetation: "수초·해초",
+    leaves: "잎",
+    wood: "나무",
+    line_net: "로프·그물",
+    film: "비닐",
+    litter: "소형 쓰레기",
+    reflection: "반사·파도",
+    unknown: "미확인",
+  };
+  const levels = {
+    watch: "관찰",
+    caution: "주의",
+    high: "높음",
+    unknown: "미정",
+  };
+  const largest = (groups = []) =>
+    [...groups].sort(
+      (a, b) =>
+        Number(a.held) - Number(b.held) ||
+        b.power.margin_m - a.power.margin_m ||
+        b.area_m2 - a.area_m2,
+    )[0];
+  function describe(z) {
+    const detail = (mode) =>
+      levels[mode.risk] +
+      (mode.margin_m ? " +" + mode.margin_m.toFixed(2) + " m" : "");
+    return (
+      (z.held ? "일시 가림 · " : "") +
+      (names[z.material] ?? "미확인") +
+      " 후보 · " +
+      z.ids.length +
+      "개 · " +
+      (z.area_m2 < 0.01 ? "0.01 미만" : z.area_m2.toFixed(2)) +
+      " m² · 밀도 " +
+      Math.round(z.density * 100) +
+      "% · 감김 위험  기주 " +
+      detail(z.power) +
+      " / 범주 " +
+      detail(z.sail)
+    );
+  }
+  return { names, largest, describe };
+})();
 const realtime = (() => {
   const by = (id) => document.getElementById("rt" + id);
   const view = by("View"),
@@ -129,7 +174,37 @@ const realtime = (() => {
       o.distance_m == null ? "거리 미정" : fixed(o.distance_m, 2) + " m";
     const width =
       o.width_m == null ? "폭 미정" : "폭 " + fixed(o.width_m, 2) + " m";
-    return `#${o.id} ${kindName[o.kind]} · ${riskName[o.risk]} · ${decisions[o.status]} · ${range} · ${width}`;
+    const type =
+      o.material && o.material !== "unknown"
+        ? debrisView.names[o.material] + " 후보"
+        : kindName[o.kind];
+    return `#${o.id} ${type} · ${riskName[o.risk]} · ${decisions[o.status]} · ${range} · ${width}`;
+  }
+  function drawZones(r) {
+    const groups = r.clusters ?? [];
+    const selected = selectedObject(r);
+    const z = debrisView.largest(
+      selected ? groups.filter((g) => g.ids.includes(selected.id)) : groups,
+    );
+    by("ZoneInfo").textContent =
+      by("Tracks").checked && z ? debrisView.describe(z) : "";
+    if (!by("Tracks").checked) return;
+    ctx.save();
+    ctx.scale(view.width / 640, view.height / 360);
+    for (const g of groups) {
+      for (const [mode, id, color, dash] of [
+        ["power", "Path", "#ff9e55", []],
+        ["sail", "Sail", "#59f1df", [4, 3]],
+      ]) {
+        const poly = g[mode].polygon;
+        if (!enabled(id) || !poly.length) continue;
+        ctx.setLineDash(dash);
+        ctx.globalAlpha = g.held ? 0.55 : 1;
+        line([...poly, poly[0]], color, 1.25);
+        if (g === z) line(poly, color + "25", 1, true);
+      }
+    }
+    ctx.restore();
   }
   function drawTracks(r) {
     const objects = visibleObjects(r),
@@ -240,6 +315,7 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
       ctx.drawImage(layer, 0, 0, view.width, view.height);
     }
     routeText(r);
+    drawZones(r);
     {
       ctx.save();
       ctx.scale(view.width / 2048, view.height / 1152);
@@ -315,7 +391,7 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
         kind = bits & 7;
       const text =
         kind === 0
-          ? "수면 탐색 허용"
+          ? "수면 후보 · 감김 제외 영역 별도"
           : bits & 8
             ? "직진 폭 안 · 제외"
             : "직진 폭 겹침 미표시 · 제외";
@@ -363,7 +439,7 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     const times = display.map((v) => v.delay).sort((a, b) => a - b);
     const pct = (q) => fixed(times[Math.ceil(q * times.length) - 1]);
     by("Report").textContent =
-      `${fixed(report.elapsed_s)}초 · 기주 ${report.routes}장 · 범주 ${report.sail_routes}장 · 동시 ${report.both}장 · 태킹 ${report.sailing_actions.tack}장 / 자이빙 ${report.sailing_actions.gybe}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
+      `${fixed(report.elapsed_s)}초 · 기주 ${report.routes}장 · 범주 ${report.sail_routes}장 · 동시 ${report.both}장 · 태킹 ${report.sailing_actions.tack}장 / 자이빙 ${report.sailing_actions.gybe}장 · 군집 ${report.surface.cluster_frames}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
   }
   async function show(index, measure = false) {
     const token = ++version,
@@ -444,6 +520,25 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     freeze(!frozen);
     if (!frozen) show(frames.length - 1);
   };
+  by("Zone").onclick = () => {
+    const index = frames.reduce(
+      (best, f, i) => {
+        const z = debrisView.largest(f.clusters);
+        if (!z || z.held || !z.power.margin_m) return best;
+        const score =
+          (f.pixels.length && f.sail?.pixels.length ? 4 : 0) +
+          (z.ids.length > 1 ? 2 : 0) +
+          Math.min(1, z.area_m2);
+        return score > best.score ? { score, i } : best;
+      },
+      { score: -1 },
+    ).i;
+    if (index == null) return;
+    by("Tracks").checked = true;
+    freeze(true);
+    point = null;
+    show(index);
+  };
   const bookmarks = { Leaf: 146, Tree: 245, Raft: 395, Bypass: 470 };
   for (const [id, idx] of Object.entries(bookmarks))
     by(id).onclick = () => {
@@ -490,7 +585,11 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     display = [];
     freeze(false);
     for (const key of Object.keys(bookmarks)) by(key).disabled = true;
-    by("Counts").textContent = by("Objects").textContent = "";
+    by("Zone").disabled = true;
+    by("ZoneInfo").textContent =
+      by("Counts").textContent =
+      by("Objects").textContent =
+        "";
     by("Seek").disabled = by("Freeze").disabled = true;
     by("Seek").max = by("Seek").value = 0;
     for (const key of [
@@ -511,7 +610,10 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
       const response = await fetch("/realtime", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ wind_from_deg: Number(by("Wind").value) }),
+        body: JSON.stringify({
+          alternate: by("Sequence").value === "1",
+          wind_from_deg: Number(by("Wind").value),
+        }),
         signal: current.signal,
       });
       if (!response.ok) throw new Error("시험을 시작할 수 없습니다.");
@@ -531,13 +633,21 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
           if (msg.error) throw new Error(msg.error);
           if (msg.type === "ready") {
             meta = msg;
+            const morning = msg.sequence.endsWith("11-31");
+            for (const id of Object.keys(bookmarks)) by(id).hidden = morning;
             by("Status").textContent = "실시간 계산 중";
             by("Mode").textContent =
-              "CANOE · 기록 입력 ×1 · " + msg.device.toUpperCase();
+              "CANOE · " +
+              (morning ? "오전" : "오후") +
+              " ×1 · " +
+              msg.device.toUpperCase() +
+              (msg.material_model ? " · SigLIP" : " · 형태만");
             by("Report").textContent =
               "입력 예정 시각부터 서버의 영상 준비 및 브라우저 표시까지 측정 중 · 시험용, 조타 금지";
           } else if (msg.type === "frame") {
             frames.push(msg);
+            if (msg.clusters?.some((z) => !z.held && z.power.margin_m))
+              by("Zone").disabled = false;
             for (const [id, idx] of Object.entries(bookmarks))
               if (msg.frame >= idx) by(id).disabled = false;
             by("Seek").max = frames.length - 1;

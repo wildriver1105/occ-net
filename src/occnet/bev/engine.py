@@ -71,6 +71,7 @@ class Engine:
         ledger=None,
         demo=False,
         scene=None,
+        material_model=None,
     ):
         self.profile = profile
         self.settings = {n: profile.settings(n) for n in profile.cameras}
@@ -78,9 +79,12 @@ class Engine:
         self.detector = detector
         self.route = route
         self.scene = scene
+        self.material_model = material_model
         self.sailing = {n: WaterTrack() for n in profile.cameras}
         self.water = {n: WaterTrack() for n in profile.cameras}
-        self.surfaces = {n: SurfaceTracker() for n in profile.cameras}
+        self.surfaces = {
+            n: SurfaceTracker(self.material_model) for n in profile.cameras
+        }
         self.rails = {n: RailTracker() for n in profile.cameras}
         self.choices = {k: CameraChoice() for k in ("raw", "level")}
         self.limits = Limits()
@@ -100,7 +104,7 @@ class Engine:
         self.water[name] = WaterTrack()
         self.sailing[name] = WaterTrack()
         self.rails[name] = RailTracker()
-        self.surfaces[name] = SurfaceTracker()
+        self.surfaces[name] = SurfaceTracker(self.material_model)
         self.motion.previous.pop(name, None)
         self.departure[name] = Departure()
         if name in self.references:
@@ -229,7 +233,13 @@ class Engine:
                 ]
                 small = cv2.resize(image, GRID, interpolation=cv2.INTER_AREA)
                 obstacles, verified, surface = self.surfaces[name].update(
-                    view, frame.time, small, maps, hidden, contacts
+                    view,
+                    frame.time,
+                    small,
+                    maps,
+                    hidden,
+                    contacts,
+                    original=frame.image,
                 )
                 item.update(surface)
                 hits = [hits[i] for i in verified]
@@ -239,6 +249,24 @@ class Engine:
                 )
                 if surface["visibility"] != "ok":
                     hidden[:] = True
+                for cluster in surface.get("clusters", ()):
+                    for mode, color in (
+                        ("power", (60, 135, 255)),
+                        ("sail", (190, 222, 63)),
+                    ):
+                        poly = cluster[mode]["polygon"]
+                        if mode in propulsion and poly:
+                            points = np.rint(
+                                np.array(poly) * [w / 640, h / 360]
+                            ).astype(np.int32)
+                            cv2.polylines(
+                                image,
+                                [points],
+                                True,
+                                color,
+                                max(1, w // 700),
+                                cv2.LINE_AA,
+                            )
                 for obj in surface["objects"]:
                     if obj["hits"] < 2 or obj["kind"] == "buoy":
                         continue
@@ -292,6 +320,7 @@ class Engine:
                         vessel.beam_m,
                         vessel.length_m,
                         objects=item.get("objects", ()),
+                        clusters=item.get("clusters", ()),
                         heading=at.heading,
                         motion=motion,
                         polar=polar,

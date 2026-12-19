@@ -39,6 +39,10 @@ WATER_Z = -0.26529078013541996
 CAM_SHA = "7b3ed7fb9c05e0f8fd859641b758f37ff6283cb2798bd2383e62ca46bc1846a4"
 
 
+MORNING_SHA = "27f6c8f4a38e1a6032ca3ee658b3e0c172cfe3f639c0f2f35addf2407c29af32"
+MORNING_START = 1755780830452512
+
+
 def samples(folder):
     def read(name):
         return np.loadtxt(folder / (name + "_poses.csv"), skiprows=1, delimiter=",")
@@ -90,7 +94,11 @@ def samples(folder):
     lens = CameraModel(
         "left", 2048, 1152, np.loadtxt(folder / "P_cam.txt")[:3, :3], np.zeros(5)
     )
-    water = WATER_Z
+    water = (
+        float(np.median(hull[:, 3]) - FREEBOARD)
+        if int(cam[0, 0]) == MORNING_START
+        else WATER_Z
+    )
     cfg = Settings(height_m=1, hfov_deg=lens.hfov_deg)
     readings = []
     occlusion = canoe_occlusion()
@@ -201,14 +209,16 @@ TEST_POLAR = Polar(
 
 
 class Calculation:
-    def __init__(self, first, destination, scenario=Scenario(), polar=None):
+    def __init__(
+        self, first, destination, scenario=Scenario(), polar=None, material_model=None
+    ):
         self.polar = polar
         self.sail_track = WaterTrack()
         self.scenario = scenario
         self.first = first
         self.destination = destination
         self.tracker = RailTracker()
-        self.surface = SurfaceTracker()
+        self.surface = SurfaceTracker(material_model)
         self.track = WaterTrack()
 
     def update(self, i, reading, im, maps, buoys):
@@ -221,7 +231,7 @@ class Calculation:
         if im is not None:
             small = cv2.resize(im, GRID, interpolation=cv2.INTER_AREA)
             objects, _, surface = self.surface.update(
-                view, reading.utc_us / 1e6, small, maps, hidden, buoys
+                view, reading.utc_us / 1e6, small, maps, hidden, buoys, original=im
             )
             labels[objects > 0] = objects[objects > 0]
         elif buoys:
@@ -272,6 +282,7 @@ class Calculation:
                     1.2,
                     2.0,
                     objects=surface.get("objects", ()),
+                    clusters=surface.get("clusters", ()),
                     heading=reading.pose.heading,
                     motion=motion,
                 )
@@ -286,6 +297,7 @@ class Calculation:
                         1.2,
                         2.0,
                         objects=surface.get("objects", ()),
+                        clusters=surface.get("clusters", ()),
                         heading=reading.pose.heading,
                         motion=motion,
                         polar=self.polar,

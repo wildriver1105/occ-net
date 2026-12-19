@@ -8,8 +8,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .detour import risk_level
+from .debris import Debris, GRID as GRID
 
-GRID = (640, 360)
 BUOY, FLOAT, UNKNOWN = 5, 6, 7
 KINDS = {BUOY: "buoy", FLOAT: "floating", UNKNOWN: "unknown"}
 GAP = 0.45
@@ -23,6 +23,7 @@ class Candidate:
     buoy: int | None = None
     # A point detector by itself provides no evidence of physical width.
     measured: bool = True
+    support: np.ndarray | None = None
 
 
 @dataclass
@@ -62,18 +63,51 @@ def components(binary, kind, water):
         cv2.MORPH_CLOSE,
         np.ones((3, 5) if kind == FLOAT else (3, 3), np.uint8),
     )
-    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    n, components, stats, _ = cv2.connectedComponentsWithStats(mask)
     result = []
-    for x, y, w, h, area in stats[1:n]:
-        if area < 16 or w < 4 or h < 3 or area < 0.25 * w * h or w > 220 or h > 90:
+    for k, (x, y, w, h, area) in enumerate(stats[1:n], 1):
+        if area < 16 or w < 4 or h < 3 or area < 0.25 * w * h:
             continue
-        if kind == UNKNOWN and (w > 3 * h or area < 36 or h < 5):
+        if kind == UNKNOWN and (area < 36 or h < 4 or w > 220 or h > 90):
             continue
         x, y, w, h = map(int, (x, y, w, h))
         if y + h >= 358 or water[y + h : y + h + 4, x : x + w].mean() <= 0.45:
             continue
-        result.append(Candidate(kind, (x, y, w, h), (x + w // 2, y + h - 1)))
+        roi = np.s_[y : y + h, x : x + w]
+        support = (components[roi] == k) & binary[roi]
+        result.append(
+            Candidate(kind, (x, y, w, h), (x + w // 2, y + h - 1), support=support)
+        )
     return result
+
+
+def distinct_patch(patch, ycc, water):
+    """Reject repetitive wave texture before associating a new water proposal."""
+    x, y, w, h = patch.box
+    roi = np.s_[max(0, y - 10) : y + h + 10, max(0, x - 10) : x + w + 10]
+    background = water[roi].copy()
+    top, left = min(y, 10), min(x, 10)
+    background[top : top + h, left : left + w] = False
+    if background.sum() < 32:
+        return True
+    surround = ycc[roi][background]
+    pixels = ycc[y : y + h, x : x + w][patch.support].astype(float)
+    if not len(pixels):
+        return False
+    delta = pixels - np.median(surround, axis=0)
+    contrast = np.mean(abs(delta[:, 0]))
+    chroma = np.linalg.norm(delta[:, 1:], axis=1)
+    if patch.kind == FLOAT:
+        return contrast >= 14 or chroma.mean() >= 25 or chroma.max() >= 36
+    # Dark troughs amid bright ripples can pass the high-pass detector.
+    # Preserve compact dark cores and distinct colours.
+    light = surround[:, 0]
+    return (
+        light.std() < 19
+        or chroma.mean() >= 22
+        or (patch.support.mean() > 0.65 and pixels[:, 0].std() < 12)
+        or np.mean(pixels[:, 0] < np.percentile(light, 3) - 8) > 0.55
+    )
 
 
 def patches(small, water, visible):
@@ -96,6 +130,11 @@ def patches(small, water, visible):
     saturation = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]
     vivid = (saturation > 174) | (cv2.absdiff(cr, cv2.blur(cr, (35, 31))) > 28)
     coloured = chroma & vivid & water & (y < 220)
+    # Green patches can be much less saturated than bright red/orange floats.
+    b, g, r = cv2.split(small)
+    coloured |= (
+        water & (cv2.subtract(g, np.maximum(b, r)) > 18) & (saturation > 72) & (y > 35)
+    )
     result = components(coloured, FLOAT, water)
     # High-contrast compact objects may themselves interrupt the water mask.
     smooth = cv2.blur(y, (3, 3))
@@ -105,7 +144,8 @@ def patches(small, water, visible):
     island &= (smooth < 63) | (saturation < 86)
     island &= cv2.dilate(coloured.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0
     result.extend(components(island, UNKNOWN, water))
-    return result, status
+    ycc = cv2.merge((y, cr, cb))
+    return [p for p in result if distinct_patch(p, ycc, water)], status
 
 
 def compact_float(response, x, y):
@@ -267,14 +307,16 @@ def block(mask, kind, box, contact):
 
 
 class SurfaceTracker:
-    def __init__(self):
+    def __init__(self, material_model=None):
+        self.debris = Debris(material_model)
         self.tracks = []
         self.serial = 0
         self.last = None
 
-    def update(self, view, now, image, maps, hidden, contacts):
+    def update(self, view, now, image, maps, hidden, contacts, *, original=None):
         if self.last is not None and not 0 < now - self.last <= GAP:
             self.tracks.clear()
+            self.debris = Debris(self.debris.model)
         self.last = now
         active = [t for t in self.tracks if now - t.time <= GAP]
         candidates, status = proposals(image, maps, hidden, contacts)
@@ -388,12 +430,35 @@ class SurfaceTracker:
             )
         for obj in records:
             obj["risk"] = risk_level(obj)
+        patches = []
+        for o, (c, *_) in zip(records, observations):
+            if c.kind == BUOY:
+                continue
+            x, y, w, _ = c.box
+            # Shoreline silhouettes are not flat. Preserve their collision
+            # masks, but never extrapolate a mat up a bank or into sky.
+            if (
+                y < 6
+                or (maps[y - 6 : y, x : x + w, 0] >= 220).mean() < 0.45
+                or status != "ok"
+            ):
+                o["material"] = "unknown"
+                continue
+            patches.append((o, c))
+        groups = self.debris.update(
+            view,
+            now,
+            image if original is None else original,
+            patches,
+            {t.number for t in tracks},
+        )
         self.tracks = tracks
         return (
             mask,
             retained,
             dict(
                 visibility=status,
+                clusters=groups,
                 unresolved=len(candidates) - len(observations),
                 objects=records,
                 raw_buoys=len(contacts),

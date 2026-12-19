@@ -101,7 +101,9 @@ class Dashboard:
         self.preview_lock = threading.Lock()
         self.destination = None
         self.rail_model = None
+        self.material_model = None
         self.canoe = None
+        self.canoe_alt = None
         self.propulsion = ("power",)
         self.trial = None
         self.clips = {}
@@ -153,6 +155,7 @@ class Dashboard:
                 replay=bool(self.videos),
                 trial=self.trial,
                 realtime=self.canoe is not None,
+                sequences=[r.sequence for r in (self.canoe, self.canoe_alt) if r],
                 videoNames=list(self.videos),
                 landmarks=bool(self.landmarks),
                 host=self.host,
@@ -355,6 +358,7 @@ class Dashboard:
                 demo.COURSE if self.mode == "demo" else self.route,
                 demo=self.mode == "demo",
                 scene=scene,
+                material_model=self.material_model,
             )
             if self.mode == "demo":
                 base = time.monotonic()
@@ -586,10 +590,13 @@ def handler(app):
                 if self.path == "/preview":
                     return self.stream_frames(app.preview(req))
                 if self.path == "/realtime":
-                    if not app.canoe:
+                    replay = (
+                        app.canoe_alt if req.get("alternate") is True else app.canoe
+                    )
+                    if not replay:
                         raise ValueError("CANOE 입력을 지정하세요.")
                     return self.stream_frames(
-                        app.canoe.stream(
+                        replay.stream(
                             lambda: app.mode in ("stop", "demo"),
                             req.get("wind_from_deg", 270),
                         )

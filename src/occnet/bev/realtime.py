@@ -11,7 +11,15 @@ import cv2
 import numpy as np
 
 from ..farms.mapper import encode
-from .canoe import CAM_SHA, Calculation, samples, Scenario, TEST_POLAR
+from .canoe import (
+    CAM_SHA,
+    MORNING_SHA,
+    MORNING_START,
+    Calculation,
+    samples,
+    Scenario,
+    TEST_POLAR,
+)
 from .foreground import Scene
 
 
@@ -108,6 +116,17 @@ def surface_summary(rows):
         rejected_buoys=sum(r.get("rejected_buoys", 0) for r in rows),
         confirmed_buoys=sum(r.get("confirmed_buoys", 0) for r in rows),
         visibility_holds=sum(r.get("visibility", "ok") != "ok" for r in rows),
+        cluster_frames=sum(
+            any(not z["held"] and len(z["ids"]) > 1 for z in r.get("clusters", ()))
+            for r in rows
+        ),
+        different_buffers=sum(
+            any(
+                not z["held"] and z["power"]["margin_m"] != z["sail"]["margin_m"]
+                for z in r.get("clusters", ())
+            )
+            for r in rows
+        ),
         obstacle_tracks={
             kind: len(
                 {
@@ -160,15 +179,22 @@ def summary(rows, total, elapsed):
 
 
 class Replay:
-    def __init__(self, folder, model, out):
+    def __init__(self, folder, model, out, material_model=None):
         self.video = folder / "cam.mp4"
         with self.video.open("rb") as fp:
             digest = hashlib.sha256()
             for block in iter(lambda: fp.read(1024 * 1024), b""):
                 digest.update(block)
-        if digest.hexdigest() != CAM_SHA:
+        self.sha = digest.hexdigest()
+        if self.sha not in (CAM_SHA, MORNING_SHA):
             raise ValueError("Expected the original CANOE sample cam.mp4")
         self.readings = samples(folder)
+        self.sequence = (
+            "2025-08-21-11-31" if self.sha == MORNING_SHA else "2025-08-21-19-16"
+        )
+        self.material_model = material_model
+        if (self.sha == MORNING_SHA) != (self.readings[0].utc_us == MORNING_START):
+            raise ValueError("CANOE video and pose log are from different sequences")
         self.model = model
         self.out = out
         self.lock = threading.Lock()
@@ -202,7 +228,11 @@ class Replay:
         predict(executor, scene, detector, np.zeros((1152, 2048, 3), np.uint8))
         first, last = self.readings[0], self.readings[-1]
         calc = Calculation(
-            first, last.position, Scenario(wind_from_deg=wind_from_deg), TEST_POLAR
+            first,
+            last.position,
+            Scenario(wind_from_deg=wind_from_deg),
+            TEST_POLAR,
+            self.material_model,
         )
         folder = self.out / datetime.now().strftime("canoe-%Y%m%d-%H%M%S-%f")
         folder.mkdir(parents=True)
@@ -213,7 +243,9 @@ class Replay:
             total=len(self.readings),
             device=scene.device,
             recording=self.video.name,
-            sha256=CAM_SHA,
+            sha256=self.sha,
+            sequence=self.sequence,
+            material_model="siglip" if self.material_model else None,
             destination=last.position,
             input_hz=round(
                 (len(self.readings) - 1) * 1e6 / (last.utc_us - first.utc_us), 3

@@ -731,6 +731,8 @@ function camera() {
         ` · #${nearest.id} ${type} · ${risk} · 약 ${fmt(nearest.distance_m, 1)} m · 폭 ${fmt(nearest.width_m, 2)} m`;
     }
   }
+  const zone = debrisView.largest(cam?.clusters);
+  if (zone) $("mountView").textContent += " · " + debrisView.describe(zone);
   const goal = state.destination;
   $("goalReadout").hidden = !goal;
   if (goal)
@@ -1044,6 +1046,16 @@ function config(data) {
   info = data;
   $("openTrial").hidden = !data.trial && !data.realtime;
   $("rtTab").hidden = !data.realtime;
+  $("rtSequence").replaceChildren(
+    ...(data.sequences ?? []).map(
+      (s, i) =>
+        new Option(
+          s.endsWith("11-31") ? "8월 21일 오전" : "8월 21일 오후",
+          String(i),
+        ),
+    ),
+  );
+
   $("trialFerry").hidden = !data.trial;
   if (data.trial) {
     const { frames, candidates, detours, ignored, foreground } = data.trial;

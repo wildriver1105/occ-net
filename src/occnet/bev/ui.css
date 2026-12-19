@@ -1257,3 +1257,11 @@ form > .bar:last-child {
   border: 1px solid var(--line);
   border-radius: 7px;
 }
+#rtZoneInfo:not(:empty) {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-left: 3px solid #ff9e55;
+  background: #192c36;
+  font-size: 14px;
+  line-height: 1.6;
+}
