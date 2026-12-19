@@ -142,6 +142,9 @@ def summary(rows, total, elapsed):
         routes=sum(bool(r["pixels"]) for r in rows),
         detours=sum(r["detour"] for r in rows),
         replans=sum(r.get("method") == "replan" for r in rows),
+        maneuver_holds=sum(
+            r.get("method") in ("turn_limit", "slow", "no_maneuver") for r in rows
+        ),
         surface=surface_summary(rows),
     )
 

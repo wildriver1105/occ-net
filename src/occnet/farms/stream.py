@@ -47,6 +47,7 @@ class Receiver:
                         "variation",
                         "rot",
                         "cogsog",
+                        "current",
                         "wind",
                         "stw",
                         "rudder",

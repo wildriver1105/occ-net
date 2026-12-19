@@ -85,6 +85,9 @@ const realtime = (() => {
     limited_view: "시야 범위 부족",
     visibility: "시야 불량",
     no_clearance: "통과 폭 미확보",
+    no_maneuver: "선회 가능 구간 미확보",
+    slow: "대수속력 부족",
+    turn_limit: "선회율 한계 초과",
     no_water: "수면 미확인",
   };
   const swatch = (o) =>
@@ -268,7 +271,7 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     const times = display.map((v) => v.delay).sort((a, b) => a - b);
     const pct = (q) => fixed(times[Math.ceil(q * times.length) - 1]);
     by("Report").textContent =
-      `${fixed(report.elapsed_s)}초 · 후보 ${report.routes}장 (우회 ${report.detours}장) · 대체 경로 채택 ${report.replans}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
+      `${fixed(report.elapsed_s)}초 · 후보 ${report.routes}장 (우회 ${report.detours}장) · 선회 구간 미확보 ${report.maneuver_holds}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
   }
   async function show(index, measure = false) {
     const token = ++version,
@@ -302,6 +305,13 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     by("Pose").textContent = `${r.position.map((v) => fixed(v, 6)).join(", ")}
 선수 ${fixed(r.heading_deg)}°
 피치 ${fixed(r.pitch_deg)}° · 롤 ${fixed(r.roll_deg)}°`;
+    const m = r.motion;
+    if (m) {
+      by("Pose").textContent += `
+대지 ${fixed(m.sog_kn, 2)} kn · 선회 ${fixed(m.yaw_dps, 1)}°/s`;
+      by("Scenario").textContent =
+        `기주 가정 · 최소 반경 ${m.limits.radius_m} m · 응답 지연 ${m.limits.delay_s}초 · 진풍 ${m.wind_from_deg}°에서 ${m.wind_kn} kn · 조류 ${m.current_to_deg}°로 ${m.current_kn} kn`;
+    }
     const route =
       r.status === "arrived"
         ? "도착 반경 안"
@@ -314,6 +324,11 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     by("Route").textContent = `${route} · 남은 ${fixed(r.distance_m)} m
 ${r.reach_m ? (r.method === "replan" ? "재계산 " : "표시 끝 ") + fixed(r.reach_m) + " m · 편차 " + fixed(r.offset_m, 2) + " m" : "표시 구간 없음"}
 직진 폭 겹침 · ${reasons.join(", ") || "미검출"}`;
+    if (r.maneuver) {
+      const turn = r.maneuver;
+      by("Route").textContent += `
+${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radius_m, 1) + " m"} · ${fixed(turn.end_s)}초 예측`;
+    }
     stats(r);
     // A second animation callback bounds a paint opportunity on this local host.
     if (measure && !document.hidden) {
@@ -395,7 +410,7 @@ ${r.reach_m ? (r.method === "replan" ? "재계산 " : "표시 끝 ") + fixed(r.r
     by("Counts").textContent = by("Objects").textContent = "";
     by("Seek").disabled = by("Freeze").disabled = true;
     by("Seek").max = by("Seek").value = 0;
-    for (const key of ["Time", "Pose", "Route", "Stats", "Report"])
+    for (const key of ["Time", "Pose", "Route", "Stats", "Report", "Scenario"])
       by(key).textContent = "";
     by("Status").textContent = "모델 준비 중…";
     by("Mode").textContent = "CANOE · 기록 입력 ×1";

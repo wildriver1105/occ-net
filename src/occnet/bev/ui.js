@@ -682,7 +682,7 @@ function camera() {
           : plan?.[mode] > 0
             ? goal
               ? plan.status === "water"
-                ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.method === "replan" ? "재계산" : "선폭 반영"}`
+                ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.maneuver ? "선회 반영" : "선회 미검증"}`
                 : "직행 기준선 · 통항 미검증"
               : `분홍 선 · 계획 항로 ${plan.leg}구간` +
                 (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
@@ -693,8 +693,28 @@ function camera() {
                     near_goal: "목적지 근접",
                     visibility: "시야 불량",
                     no_clearance: "통과 폭 미확보",
-                  }[plan.method] ?? "수면 확인 범위 부족")
+                    no_maneuver: "선회 가능 구간 미확보",
+                    slow: "대수속력 부족",
+                    turn_limit: "현재 선회율 한계 초과",
+                    missing_stw: "대수속력 대기",
+                    missing_rot: "선회율 대기",
+                    "missing_wind/Apparent": "풍속·풍향 대기",
+                    missing_cogsog: "조류 또는 대지속력·침로 대기",
+                    missing_variation: "자기편차 대기",
+                    source_change: "센서 출처 변경",
+                  }[plan.method] ??
+                  (plan.method?.startsWith("invalid_")
+                    ? "선회 센서값 확인"
+                    : "수면 확인 범위 부족"))
                 : "항로를 표시할 화면 없음";
+  if (cam?.motion) {
+    const m = cam.motion;
+    $("mountView").textContent +=
+      ` · 대수 ${fmt((m.speed_mps * 3600) / 1852, 1)} kn · 진풍 ${fmt(m.wind_from_deg, 0)}°에서 ${fmt(m.wind_kn, 1)} kn · ${m.source === "estimated" ? "추정 " : ""}조류 ${fmt(m.current_to_deg, 0)}°로 ${fmt(m.current_kn, 2)} kn`;
+    if (plan?.maneuver)
+      $("planView").textContent +=
+        ` · 최소 반경 ${plan.maneuver.min_radius_m == null ? "직진" : fmt(plan.maneuver.min_radius_m, 1) + " m"}`;
+  }
   advice(cam);
   const ok = cam?.status === "ok";
   $("image").hidden = !ok;
@@ -763,6 +783,7 @@ function packets() {
           : (r.heading_deg ??
             r.var_deg ??
             r.fix ??
+            r.drift_kn ??
             r.sog_kn ??
             r.speed_kn ??
             r.stw_kn ??
@@ -780,6 +801,7 @@ function packets() {
         String(value) +
         ({
           wind: " kn",
+          current: " kn",
           cogsog: " kn",
           stw: " kn",
           rot: " °/min",
@@ -1121,6 +1143,29 @@ function profile() {
   field("전장 (m)", v, "length_m");
   field("선폭 (m)", v, "beam_m");
   field("흘수 (m)", v, "draft_m");
+  const turn = el("button");
+  turn.type = "button";
+  turn.textContent = v.maneuver ? "선회 설정 해제" : "선회 성능 입력";
+  turn.onclick = () => {
+    v.maneuver = v.maneuver ? null : {};
+    profile();
+  };
+  $("fields").append(turn);
+  if (v.maneuver) {
+    line("선박별 선회 성능", "h3");
+    line(
+      "일정한 대수속력을 유지하는 기주 조건입니다. 선회 시험값을 입력하세요. 응답 지연에는 영상 처리와 조타 지연을 포함하세요.",
+    );
+    for (const [key, label] of Object.entries({
+      radius_m: "최소 선회 반경 (m)",
+      yaw_dps: "최대 선회율 (°/s)",
+      yaw_accel_dps2: "최대 각가속도 (°/s²)",
+      lateral_mps2: "최대 횡가속도 (m/s²)",
+      delay_s: "응답 지연 (s)",
+      windage: "측풍 대비 횡이동 속도 비율 (0~0.25)",
+    }))
+      field(label, v.maneuver, key);
+  } else line("선회 성능을 입력하기 전에는 영상 기반 경로만 표시합니다.");
   const reefs = field(
     "메인 리핑 기준 진풍속 (kn)",
     { value: v.reef_kn.join(", ") },

@@ -10,6 +10,7 @@ import yaml
 from ..geometry import CameraModel
 from ..route.projection import Settings, pixel_rays
 from .reef_position import validate_positions
+from .maneuver import Limits as ManeuverLimits
 
 
 def vector(x):
@@ -29,9 +30,17 @@ class Vessel:
     reef_kn: list[float] = field(default_factory=list)
     reef_plan: str = "main"
     reef_sensors: dict = field(default_factory=dict)
+    maneuver: ManeuverLimits | None = None
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if isinstance(self.maneuver, dict):
+            try:
+                self.maneuver = ManeuverLimits(**self.maneuver)
+            except TypeError as exc:
+                raise ValueError("선회 설정 6개를 모두 확인하세요.") from exc
+        if self.maneuver is not None and not isinstance(self.maneuver, ManeuverLimits):
+            raise ValueError("Invalid manoeuvre settings")
         if (
             not isinstance(self.reef_plan, str)
             or not self.reef_plan.strip()

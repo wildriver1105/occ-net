@@ -12,6 +12,7 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .maneuver_sensors import at_exposure
 from .destination import direct, WaterTrack, paint_band
 from .foreground import RailTracker
 from .surface import SurfaceTracker, GRID
@@ -247,24 +248,36 @@ class Engine:
             if destination is not None and route is not None:
                 _, active = direct(exposure_origin, at.heading, destination)
             if active is not None and destination is not None and hidden is not None:
-                path = self.water[name].update(
-                    frame.time,
-                    view,
-                    ref,
-                    active[1],
-                    hidden,
-                    vessel.beam_m,
-                    vessel.length_m,
-                    objects=item.get("objects", ()),
-                    heading=at.heading,
-                )
+                motion = None
+                hold = None
+                if item["visibility"] != "ok":
+                    hold = "visibility"
+                elif vessel.maneuver is not None:
+                    try:
+                        motion = at_exposure(
+                            timeline, frame.time, at.heading, vessel.maneuver
+                        )
+                        item["motion"] = asdict(motion)
+                    except Unavailable as exc:
+                        hold = str(exc)
+                if hold:
+                    self.water[name] = WaterTrack()
+                    path = None
+                else:
+                    path = self.water[name].update(
+                        frame.time,
+                        view,
+                        ref,
+                        active[1],
+                        hidden,
+                        vessel.beam_m,
+                        vessel.length_m,
+                        objects=item.get("objects", ()),
+                        heading=at.heading,
+                        motion=motion,
+                    )
                 mask = np.zeros(image.shape[:2], np.uint8)
-                plan = dict(
-                    status="unverified",
-                    method=self.water[name].method
-                    if item["visibility"] == "ok"
-                    else "visibility",
-                )
+                plan = dict(status="unverified", method=hold or self.water[name].method)
                 if path is not None:
                     paint_band(image, path["edges"], path["outer"])
                     local = origin.ne(view.local.origin) + path["ne"]
@@ -272,6 +285,7 @@ class Engine:
                         status="water",
                         detour=path["detour"],
                         side=path.get("side"),
+                        maneuver=path.get("maneuver"),
                         reach_m=path["reach_m"],
                         candidate=(local @ body).tolist(),
                     )

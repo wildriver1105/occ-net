@@ -144,6 +144,9 @@ def optional_measurement(row, key):
 SAILING_FIELDS = {
     "wind": "speed_kn",
     "stw": "stw_kn",
+    "rot": "rot_degmin",
+    "cogsog": "sog_kn",
+    "current": "drift_kn",
     "rudder": "angle_deg",
     "rudder_load": "load_pct",
     "wave": "hs_m",
@@ -216,6 +219,15 @@ class Timeline:
                 if t in samples[key] and samples[key][t][2] != src:
                     measurement = None
                     src = None
+                if kind in ("cogsog", "current"):
+                    direction = "set_deg" if kind == "current" else "cog_deg"
+                    samples[key][t] = (
+                        measurement,
+                        optional_measurement(row, direction),
+                        src,
+                        row.get("ref"),
+                    )
+                    continue
                 samples[key][t] = (
                     measurement,
                     optional_measurement(row, "angle_deg"),
