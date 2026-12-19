@@ -81,6 +81,10 @@ def policy(kind, area, density, count, span):
     Experimental thresholds for camera trials, independent of collision masks.
     No positive identification is required for a physical patch to block.
     """
+    # A reflection-only group has no evidence of entangling material.
+    # Its original physical collision mask remains in force.
+    if kind == "reflection":
+        return ("unknown", 0.0), ("unknown", 0.0)
     dense = density >= 0.20 and (area >= 0.18 or count >= 3)
     broad = area >= 0.40 or (count >= 3 and span >= 0.60)
     if kind == "line_net":
@@ -91,12 +95,12 @@ def policy(kind, area, density, count, span):
         dense
         or broad
         or kind == "vegetation"
-        or (span >= 0.55 and kind not in ("wood", "reflection"))
+        or (span >= 0.55 and kind != "wood")
     ):
         return ("high", 0.32), ("caution", 0.10)
     if kind == "litter" or count >= 2 or area >= 0.05:
         return ("caution", 0.12), ("watch", 0.0)
-    if kind in ("unknown", "reflection"):
+    if kind == "unknown":
         return ("unknown", 0.0), ("unknown", 0.0)
     return ("watch", 0.0), ("watch", 0.0)
 
@@ -212,6 +216,9 @@ class Debris:
         for o, c in candidates:
             scores = self.scores.get(o["id"])
             o["material"], o["score_gap"] = classify(scores[1] if scores else None)
+            if c.wave_edge and o["material"] == "unknown":
+                o["material"] = "reflection"
+                o["wave_edge"] = True
             if (
                 o["hits"] < 2
                 or o["width_m"] is None

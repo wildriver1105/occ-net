@@ -12,18 +12,20 @@ import cv2
 import numpy as np
 
 from occnet.bev.canoe import Calculation, Scenario, TEST_POLAR, WATER, samples
+from occnet.bev.debris import exclude
+from occnet.bev.material import MaterialModel
 
 
-def check_clearance(route, labels, i, mode):
+def check_clearance(route, labels, i, mode, groups=()):
     a, b = np.array(route["outer"])
     poly = np.floor(np.vstack((a, b[::-1])) * 640 / 2048).astype(np.int32)
     footprint = np.zeros_like(labels)
     cv2.fillPoly(footprint, [poly], 1)
-    if np.any(labels[footprint != 0] != WATER):
+    if np.any(exclude(labels != WATER, groups, mode)[footprint != 0]):
         raise ValueError(f"{mode} clearance violation at frame {i}")
 
 
-def compare(folder, baseline, scenario=Scenario(), polar=None):
+def compare(folder, baseline, scenario=Scenario(), polar=None, material_model=None):
     video = folder / "cam.mp4"
     cache = folder / "detection"
     data = json.loads((cache / "inference.json").read_text())
@@ -35,7 +37,9 @@ def compare(folder, baseline, scenario=Scenario(), polar=None):
     ):
         raise ValueError("Video mismatch")
     readings = samples(folder)
-    calc = Calculation(readings[0], readings[-1].position, scenario, polar)
+    calc = Calculation(
+        readings[0], readings[-1].position, scenario, polar, material_model
+    )
     previous = -1
     sample = {}
     result = Counter()
@@ -69,6 +73,13 @@ def compare(folder, baseline, scenario=Scenario(), polar=None):
                 if list(new["latlon"]) != old["latlon"]:
                     raise ValueError("Destination mismatch")
                 before, after = bool(old["pixels"]), bool(new["pixels"])
+                groups = new.get("clusters", [])
+                result["group_frames"] += any(
+                    not g["held"] and len(g["ids"]) > 1 for g in groups
+                )
+                result["different_margins"] += any(
+                    g["power"]["margin_m"] != g["sail"]["margin_m"] for g in groups
+                )
                 result["processed"] += 1
                 result["before"] += before
                 result["after"] += after
@@ -84,7 +95,7 @@ def compare(folder, baseline, scenario=Scenario(), polar=None):
                         sail["sailing"]["action"] if shown else sail["method"]
                     ] += 1
                     if shown:
-                        check_clearance(sail, labels, i, "sail")
+                        check_clearance(sail, labels, i, "sail", groups)
                         turn = sail["maneuver"]
                         radius = turn["min_radius_m"]
                         if turn["peak_yaw_dps"] > scenario.limits.yaw_dps + 1e-9 or (
@@ -107,7 +118,7 @@ def compare(folder, baseline, scenario=Scenario(), polar=None):
                         k: new[k]
                         for k in ("frame", "side", "reach_m", "offset_m", "maneuver")
                     }
-                check_clearance(new, labels, i, "power")
+                check_clearance(new, labels, i, "power", groups)
     finally:
         cap.release()
     if (
@@ -132,6 +143,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path, help="A completed out/bev/canoe-* run")
     parser.add_argument("--folder", type=Path, default=Path("out/destination-trial"))
+    parser.add_argument("--debris-model", type=Path, help="Local SigLIP weights")
     defaults = Scenario()
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--geometry-only", action="store_true")
@@ -157,4 +169,5 @@ if __name__ == "__main__":
     )
     cv2.setNumThreads(1)
     polar = TEST_POLAR if args.sail else None
-    print(json.dumps(compare(args.folder, args.baseline, scenario, polar)))
+    material = MaterialModel(args.debris_model) if args.debris_model else None
+    print(json.dumps(compare(args.folder, args.baseline, scenario, polar, material)))

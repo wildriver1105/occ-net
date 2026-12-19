@@ -7,11 +7,11 @@ import cv2
 import numpy as np
 
 from occnet.bev.canoe import TEST_POLAR, Scenario
-from occnet.bev.debris import connected, exclude, footprint, policy, zones
+from occnet.bev.debris import Debris, connected, exclude, footprint, policy, zones
 from occnet.bev.destination import WaterTrack
 from occnet.bev.maneuver import MotionInput
 from occnet.bev.material import PROMPTS, classify
-from occnet.bev.surface import SurfaceTracker
+from occnet.bev.surface import Candidate, FLOAT, UNKNOWN, SurfaceTracker, distinct_patch
 from occnet.route.navigation import Pose, ecef
 from occnet.route.projection import Settings, View
 
@@ -48,6 +48,49 @@ class DebrisTest(TestCase):
             patch(4, 0, 0.1, 0.1),
         ]
         self.assertEqual(sorted(map(len, connected(p))), [1, 3])
+
+    def test_green_wave_trough_and_solid_debris(self):
+        ycc = np.full((360, 640, 3), 128, np.uint8)
+        ycc[:, :, 0] = 105
+        ycc[240:248, 310:330, 0] = 86
+        support = np.ones((8, 20), bool)
+        p = Candidate(FLOAT, (310, 240, 20, 8), (320, 247), support=support)
+        support[:, ::2] = False
+        self.assertFalse(distinct_patch(p, ycc, ~self.water))
+        ycc[240:248, 310:330, 2] = 85
+        self.assertTrue(distinct_patch(p, ycc, ~self.water))
+        support[:] = True
+        for light in (30, 192):
+            ycc[240:248, 310:330] = (light, 128, 128)
+            p.kind = UNKNOWN
+            self.assertTrue(distinct_patch(p, ycc, ~self.water))
+
+    def test_wave_edge_keeps_collision_and_net_evidence(self):
+        ycc = np.full((360, 640, 3), 128, np.uint8)
+        ycc[230:240, 310:330, 0] = 224
+        ycc[240:248, 310:330, 0] = 90
+        p = Candidate(
+            UNKNOWN, (310, 240, 20, 8), (320, 247), support=np.ones((8, 20), bool)
+        )
+        self.assertTrue(distinct_patch(p, ycc, ~self.water))
+        self.assertTrue(p.wave_edge)
+        obj = dict(
+            id=1, hits=3, box=p.box, distance_m=5, width_m=0.3, sensitivity_m=0.05
+        )
+        self.water[245, 320] = True
+        for material in ("reflection", "line_net", "film", "vegetation"):
+            model = Mock()
+            logits = np.zeros((1, len(PROMPTS)))
+            if material != "reflection":
+                logits[0, list(PROMPTS).index(material)] = 3
+            model.predict.return_value = logits
+            groups = Debris(model).update(self.view, 0, None, [(obj.copy(), p)], {1})
+            self.assertEqual(groups[0]["material"], material)
+            for mode in ("power", "sail"):
+                self.assertTrue(exclude(self.water, groups, mode)[245, 320])
+                self.assertEqual(
+                    groups[0][mode]["margin_m"] == 0, material == "reflection"
+                )
 
     def test_uncertainty_and_kind(self):
         self.assertEqual(classify(np.zeros(len(PROMPTS)))[0], "unknown")
@@ -133,3 +176,41 @@ class DebrisTest(TestCase):
             drawn = np.zeros_like(layer, np.uint8)
             cv2.fillPoly(drawn, [np.floor(np.vstack((a, b[::-1]))).astype(np.int32)], 1)
             self.assertFalse(drawn[layer].any())
+
+    def test_roll_pitch_with_known_water_plane(self):
+        cfg = Settings(height_m=1.2, hfov_deg=90)
+        motion = MotionInput(Scenario().limits, 0.8, 0, 6, 90, 0, 0, "test")
+        uv = np.indices((360, 640))[::-1].reshape(2, -1).T
+        routes = [WaterTrack(), WaterTrack()]
+        tracker = SurfaceTracker()
+        for i, t in enumerate(np.linspace(0, 2 * np.pi, 32, endpoint=False)):
+            pose = Pose(35, 129, 0, 5 * np.sin(t * 2), 20 * np.sin(t))
+            view = View(pose, cfg.camera(640, 360), cfg)
+            goal = ecef(view.local.latlon(np.array([27.0, 0.0])))
+            mask = (view.rays(uv) @ view.basis.T)[:, 2].reshape(360, 640) > 0.002
+            maps = np.zeros((360, 640, 4), np.uint8)
+            maps[:, :, 0] = mask * 255
+            im = np.random.default_rng(i).integers(80, 120, (360, 640), dtype=np.uint8)
+            im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+            obstacle, _, meta = tracker.update(view, i / 10, im, maps, ~mask, [])
+            self.assertEqual(meta["visibility"], "ok")
+            for route, polar in zip(routes, [None, TEST_POLAR]):
+                path = route.update(
+                    i / 10,
+                    view,
+                    np.zeros(2),
+                    goal,
+                    ~mask | (obstacle > 0),
+                    1.2,
+                    2.0,
+                    heading=0,
+                    motion=motion,
+                    polar=polar,
+                )
+                self.assertIsNotNone(path)
+                a, b = path["outer"]
+                drawn = np.zeros_like(mask, np.uint8)
+                cv2.fillPoly(
+                    drawn, [np.floor(np.vstack((a, b[::-1]))).astype(np.int32)], 1
+                )
+                self.assertFalse(drawn[~mask].any())

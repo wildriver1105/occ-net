@@ -24,6 +24,7 @@ class Candidate:
     # A point detector by itself provides no evidence of physical width.
     measured: bool = True
     support: np.ndarray | None = None
+    wave_edge: bool = False
 
 
 @dataclass
@@ -97,15 +98,37 @@ def distinct_patch(patch, ycc, water):
     delta = pixels - np.median(surround, axis=0)
     contrast = np.mean(abs(delta[:, 0]))
     chroma = np.linalg.norm(delta[:, 1:], axis=1)
+    light = surround[:, 0]
+    compact = patch.support.mean() > 0.65 and pixels[:, 0].std() < 12
     if patch.kind == FLOAT:
+        # Green water also satisfies the green-channel test. A broken
+        # trough with the local water colour needs independent contrast.
+        if not compact and chroma.mean() < 12 and chroma.max() < 25:
+            return contrast >= max(32, 2 * light.std())
         return contrast >= 14 or chroma.mean() >= 25 or chroma.max() >= 36
+    # The high-pass operator also picks up both flanks of whitecaps.
+    # Suppress a diffuse ridge only if its tones recur in nearby water.
+    # Keep solid cores, colour outliers and isolated light/dark objects.
+    if not compact and chroma.mean() < 14 and light.std() >= 12:
+        lo, hi = np.percentile(light, [3, 97])
+        outside = (pixels[:, 0] < lo - 8) | (pixels[:, 0] > hi + 8)
+        if outside.mean() < 0.25:
+            return False
+    # A trough along a bright crest may still be a real contact. Preserve
+    # tracking and collision checks, flag only the uncertain material.
+    patch.wave_edge = bool(
+        w >= 2 * h
+        and chroma.mean() < 14
+        and np.percentile(light, 95) >= 180
+        and 75 < np.median(pixels[:, 0]) < 185
+        and (not compact or light.std() > 30)
+    )
     # Dark troughs amid bright ripples can pass the high-pass detector.
     # Preserve compact dark cores and distinct colours.
-    light = surround[:, 0]
     return (
         light.std() < 19
         or chroma.mean() >= 22
-        or (patch.support.mean() > 0.65 and pixels[:, 0].std() < 12)
+        or compact
         or np.mean(pixels[:, 0] < np.percentile(light, 3) - 8) > 0.55
     )
 
