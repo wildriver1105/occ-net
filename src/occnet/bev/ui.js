@@ -818,14 +818,26 @@ function render(s) {
 const trialPlayer = $("trialPlayer");
 function playTrial(marked, time, resume, clip = "ferry") {
   const choice = clip === "choice",
+    live = clip === "realtime",
     goal = clip === "destination";
+  realtime.stop();
+  $("rtTab").setAttribute("aria-pressed", live);
+  $("realtime").hidden = !live;
+  trialPlayer.hidden = live;
   $("trialSwitch").setAttribute("aria-pressed", choice);
   $("trialFerry").setAttribute("aria-pressed", clip === "ferry");
   $("destinationTrial").setAttribute("aria-pressed", goal);
   $("choiceNote").hidden = !choice;
-  $("destinationNote").hidden = !goal;
+  $("destinationNote").hidden = !goal && !live;
   for (const id of ["trialCompare", "trialSummary", "trialNote", "trialCredit"])
-    $(id).hidden = choice || goal;
+    $(id).hidden = choice || goal || live;
+  if (live) {
+    trialPlayer.pause();
+    trialPlayer.removeAttribute("src");
+    trialPlayer.load();
+    realtime.start();
+    return;
+  }
   trialPlayer.setAttribute(
     "aria-label",
     goal
@@ -849,6 +861,9 @@ function playTrial(marked, time, resume, clip = "ferry") {
         ? "/trial/review.mp4"
         : "/trial/source.mp4";
 }
+$("rtTab").onclick = () => {
+  if ($("realtime").hidden) playTrial(true, 0, true, "realtime");
+};
 $("trialSwitch").onclick = () => playTrial(true, 0, true, "choice");
 $("trialFerry").onclick = () => playTrial(true, 0, true);
 $("destinationTrial").onclick = () => playTrial(true, 0, true, "destination");
@@ -860,24 +875,39 @@ $("trialCompare").onclick = () =>
   );
 $("openTrial").onclick = () => {
   $("routeTrial").showModal();
-  playTrial(true, 0, true, info.trial.destination ? "destination" : "ferry");
+  const online =
+    info.realtime &&
+    (!info.trial ||
+      location.hash === "#realtime" ||
+      (location.hash !== "#route-test" &&
+        ["demo", "stop"].includes(info.mode)));
+  playTrial(
+    true,
+    0,
+    true,
+    online ? "realtime" : info.trial.destination ? "destination" : "ferry",
+  );
 };
 $("trialClose").onclick = () => $("routeTrial").close();
 $("routeTrial").onclose = () => {
+  realtime.stop();
   trialPlayer.pause();
   trialPlayer.removeAttribute("src");
   trialPlayer.load();
-  if (location.hash === "#route-test")
+  if (["#route-test", "#realtime"].includes(location.hash))
     window.history.replaceState(null, "", location.pathname);
 };
 function config(data) {
   info = data;
-  $("openTrial").hidden = !data.trial;
+  $("openTrial").hidden = !data.trial && !data.realtime;
+  $("rtTab").hidden = !data.realtime;
+  $("trialFerry").hidden = !data.trial;
   if (data.trial) {
     const { frames, candidates, detours, ignored, foreground } = data.trial;
     $("trialSwitch").hidden = !data.trial.choice;
     $("destinationTrial").hidden = !data.trial.destination;
-    $("trialFerry").hidden = !data.trial.choice && !data.trial.destination;
+    $("trialFerry").hidden =
+      !data.realtime && !data.trial.choice && !data.trial.destination;
     $("trialSummary").classList.toggle("pink", data.trial.color === "magenta");
     const auto = foreground === "semantic_temporal";
     $("railKey").hidden = !auto;
@@ -903,7 +933,7 @@ function config(data) {
 }
 async function poll() {
   const mark = revision;
-  if (!paused) {
+  if (!paused && !($("routeTrial").open && !$("realtime").hidden)) {
     try {
       const s = await (
         await fetch("/state", { signal: AbortSignal.timeout(3000) })
@@ -1548,7 +1578,15 @@ fetch("/info")
   .then((r) => r.json())
   .then((data) => {
     config(data);
-    if (data.trial && location.hash === "#route-test") $("openTrial").click();
+    function openLinkedTrial() {
+      if (
+        (data.trial && location.hash === "#route-test") ||
+        (data.realtime && location.hash === "#realtime")
+      )
+        $("openTrial").click();
+    }
+    window.addEventListener("hashchange", openLinkedTrial);
+    openLinkedTrial();
     poll();
   })
   .catch(() => render({ status: "offline" }));

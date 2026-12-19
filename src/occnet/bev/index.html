@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>OCC-Net · 선박 관측</title>
     <link rel="stylesheet" href="/ui.css" />
+    <script src="/realtime.js" defer></script>
     <script src="/ui.js" defer></script>
   </head>
   <body>
@@ -222,8 +223,9 @@
       <div class="bar">
         <h2 id="trialTitle">AI 항로 테스트</h2>
         <span class="push"></span>
+        <button id="rtTab" aria-pressed="false" hidden>실시간 계산</button>
         <button id="destinationTrial" aria-pressed="false" hidden>
-          목적지 추적
+          목적지 추적 녹화본
         </button>
         <button id="trialFerry" aria-pressed="false">페리 우회</button>
         <button id="trialSwitch" aria-pressed="false" hidden>
@@ -232,6 +234,57 @@
         <button id="trialCompare" aria-pressed="true">AI 표시 켬</button>
         <button id="trialClose">닫기</button>
       </div>
+      <section id="realtime" hidden>
+        <div class="rtLayout">
+          <div>
+            <canvas
+              id="rtView"
+              width="1088"
+              height="612"
+              aria-label="전방 영상에서 지점을 눌러 분류 확인"
+            ></canvas>
+            <div class="rtControls">
+              <button id="rtFreeze" disabled>화면 정지</button>
+              <input
+                type="range"
+                min="0"
+                max="0"
+                value="0"
+                step="1"
+                id="rtSeek"
+                aria-label="수신한 프레임 탐색"
+                disabled
+              />
+              <span id="rtTime">0.0 s</span>
+              <button id="rtLeaf" disabled>물가 14.6초</button>
+              <button id="rtRun">실행</button>
+            </div>
+          </div>
+          <aside>
+            <strong id="rtStatus" role="status"></strong>
+            <span id="rtMode">CANOE · 기록 입력 ×1</span>
+            <h3>동기화한 센서</h3>
+            <div id="rtPose">GNSS / INS 대기</div>
+            <h3>목적지 추적</h3>
+            <div id="rtRoute">계산 대기</div>
+            <h3>실시간 성능</h3>
+            <div id="rtStats">측정 대기</div>
+          </aside>
+        </div>
+        <div class="rtLegend">
+          <label><input id="rtPath" type="checkbox" checked />항로</label>
+          <label><input id="rtMask" type="checkbox" checked />판정 영역</label>
+          <span>수면 후보</span><span>수면 불확실·육지</span
+          ><span>선박 후보</span><span>부표 후보</span><span>난간 가림</span
+          ><span>직진 폭과 겹침</span>
+        </div>
+        <div id="rtPoint" role="status"></div>
+        <div id="rtReport"></div>
+        <p>
+          하단 시각 글자의 노란색은 부표 오검출입니다. 보라색에는 촬영 선박의
+          선수도 포함됩니다.
+        </p>
+      </section>
       <video
         id="trialPlayer"
         controls

@@ -12,6 +12,10 @@
 .venv/bin/occnet bev --out out/my-boat
 ```
 
+## 실시간 항로 계산 시험
+
+`--canoe out/destination-trial --rail-model out/upernet-convnext-tiny`를 추가하면 **AI 항로 테스트 → 실시간 계산**에서 실제 전방 영상과 센서 기록을 촬영 속도로 입력할 수 있다. [입력 준비, 판정 영역 확인과 지연 측정](destination-trial.ko.md)을 참고한다.
+
 ## 카메라 검색과 영상 확인
 
 첫 화면에는 선박 중심 지도와 카메라 영상이 먼저 나오고 영점 점검, 해도 기준점 학습과 리핑 비교는 아래에 있다.

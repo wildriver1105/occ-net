@@ -1,0 +1,174 @@
+"""Shared synchronized CANOE input and per-exposure water-path calculation."""
+
+from dataclasses import dataclass
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+from ..geometry import CameraModel
+from ..route.navigation import Pose, ecef
+from ..route.projection import View, Settings
+from .destination import direct, WaterTrack, cross_sections
+from .foreground import RailTracker
+
+
+@dataclass(frozen=True)
+class Reading:
+    utc_us: int
+    pose: Pose
+    view: View
+    ne: np.ndarray
+
+    @property
+    def position(self):
+        return self.pose.lat, self.pose.lon
+
+
+# Estimate the water plane 15 cm below the median boat origin, not the GNSS altitude.
+FREEBOARD = 0.15
+
+
+# Fixed calibration derived once for this recording, in the dataset's ENU frame.
+WATER_Z = -0.26529078013541996
+CAM_SHA = "7b3ed7fb9c05e0f8fd859641b758f37ff6283cb2798bd2383e62ca46bc1846a4"
+
+
+def samples(folder):
+    def read(name):
+        return np.loadtxt(folder / (name + "_poses.csv"), skiprows=1, delimiter=",")
+
+    cam, boat, nav = map(read, ("cam_left", "boat", "novatel"))
+    if len(cam) != 720 or not np.all(
+        (np.diff(cam[:, 0]) > 95000) & (np.diff(cam[:, 0]) < 105000)
+    ):
+        raise ValueError("Expected the 10 Hz CANOE sample")
+
+    def sync(rows):
+        if (
+            rows[0, 0] > cam[0, 0]
+            or rows[-1, 0] < cam[-1, 0]
+            or np.any(np.diff(rows[:, 0]) <= 0)
+        ):
+            raise ValueError("Navigation timestamps do not cover this clip")
+        return np.stack(
+            [np.interp(cam[:, 0], rows[:, 0], col) for col in rows.T], axis=1
+        )
+
+    gps = np.degrees(sync(nav)[:, -3:-1])
+    hull = sync(boat)
+
+    # CANOE uses passive C1 @ C2 @ C3. Independently check with measured velocities.
+    def orientation(data):
+        basis = Rotation.from_euler("XYZ", -data[:, 4:7]).as_matrix()
+        error = np.linalg.norm(
+            (basis @ data[:, 13:16, None])[:, :, 0] - data[:, 7:10], axis=1
+        )
+        if error.max() > 0.01:
+            raise ValueError("Unexpected pose convention")
+        return basis
+
+    basis = orientation(cam)
+    # Convert ENU / forward-left-up into NED / forward-right-down.
+    body = orientation(hull)
+    forward = body[:, :, 0]
+    ned = body[:, [1, 0, 2]].copy()
+    ned[:, 2] *= -1
+    ned[:, :, 1:] *= -1
+    angles = Rotation.from_matrix(ned).as_euler("ZYX", degrees=True)
+    heading = np.degrees(np.arctan2(forward[:, 0], forward[:, 1])) % 360
+    lens = CameraModel(
+        "left", 2048, 1152, np.loadtxt(folder / "P_cam.txt")[:3, :3], np.zeros(5)
+    )
+    water = WATER_Z
+    cfg = Settings(height_m=1, hfov_deg=lens.hfov_deg)
+    readings = []
+    for i, (lat, lon) in enumerate(gps):
+        pose = Pose(lat, lon, heading[i], *angles[i, 1:])
+        v = View(pose, lens, cfg)
+        v.basis = basis[i, [1, 0, 2]].copy()
+        v.basis[2] *= -1
+        v.eye = np.r_[cam[i, [2, 1]] - hull[i, [2, 1]], water - cam[i, 3]]
+        readings.append(Reading(int(cam[i, 0]), pose, v, hull[i, [2, 1]]))
+    return readings
+
+
+# Exclusive labels for the display. Any non-water pixel blocks the search.
+WATER, UNCERTAIN, SKY, VESSEL, RAIL, BUOY = range(6)
+CONFLICT = 8
+
+
+def classify(maps, own, hidden, buoys):
+    labels = np.where(maps[:, :, 0] < 220, UNCERTAIN, WATER).astype(np.uint8)
+    labels[(maps[:, :, 2] >= 128) & (labels != WATER)] = SKY
+    labels[maps[:, :, 1] >= 48] = VESSEL
+    labels[hidden] = RAIL
+    for x, y in buoys:
+        if not own[y, x]:
+            cv2.circle(labels, (x, y), 8, BUOY, -1)
+    return labels
+
+
+def straight_conflicts(view, target, labels):
+    """Highlight blocked pixels inside the unsmoothed straight reference strip."""
+    length = np.linalg.norm(target)
+    end = min(length, 21.0, view.limit)
+    if end < 4.5:
+        return
+    points = np.linspace(3.0, end, 73)[:, None] * target / length
+    edges = cross_sections(view, points, 0.85)
+    bounds = np.concatenate([edges[0], edges[1, ::-1]])
+    if not np.isfinite(bounds).all():
+        return
+    h, w = labels.shape
+    poly = np.floor(bounds * [w / view.cam.width, h / view.cam.height]).astype(np.int32)
+    strip = np.zeros_like(labels)
+    cv2.fillPoly(strip, [poly], 1)
+    labels[(strip > 0) & (labels != WATER)] |= CONFLICT
+
+
+class Calculation:
+    def __init__(self, first, destination):
+        self.first = first
+        self.destination = destination
+        self.tracker = RailTracker()
+        self.track = WaterTrack()
+
+    def update(self, i, reading, im, maps, buoys):
+        view = reading.view
+        own, hidden = self.tracker.update(maps, reading.utc_us / 1e6, im)
+        labels = classify(maps, own, hidden, buoys)
+        info, route = direct(view.local, reading.pose.heading, self.destination)
+        target = view.local.ne(ecef(self.destination))
+        info.update(
+            frame=i,
+            t_s=(reading.utc_us - self.first.utc_us) / 1e6,
+            utc_us=reading.utc_us,
+            heading_deg=reading.pose.heading,
+            pitch_deg=reading.pose.pitch,
+            roll_deg=reading.pose.roll,
+            position=reading.position,
+            track_ne=self.first.view.local.ne(view.local.origin).tolist(),
+            eye_height_m=-view.eye[2],
+            pixels=[],
+            detour=False,
+        )
+        if route is not None:
+            uv = view.project(np.array([[*target, 0.0]]))[0]
+            if np.isfinite(uv).all():
+                info["aim"] = uv.tolist()
+            path = self.track.update(
+                info["t_s"], view, np.zeros(2), route[1], labels != WATER, 1.2, 2.0
+            )
+            if path:
+                info.update(
+                    pixels=path["pixels"].tolist(),
+                    edges=path["edges"].tolist(),
+                    outer=path["outer"].tolist(),
+                    reach_m=path["reach_m"],
+                    offset_m=path["offset_m"],
+                    detour=path["detour"],
+                )
+            straight_conflicts(view, target, labels)
+        info["conflicts"] = np.bincount(
+            labels[labels >= CONFLICT] - CONFLICT, minlength=6
+        ).tolist()
+        return info, labels

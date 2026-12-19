@@ -1049,3 +1049,124 @@ form > .bar:last-child {
     padding: 6px 9px;
   }
 }
+.rtLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 14px;
+}
+#rtView {
+  width: 100%;
+  display: block;
+  aspect-ratio: 16/9;
+  background: #050c12;
+  border-radius: 9px;
+  cursor: crosshair;
+}
+.rtLayout aside {
+  display: block;
+  grid-area: auto;
+  grid-template-rows: none;
+  background: #091922;
+  border-radius: 9px;
+  padding: 14px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.rtLayout aside div {
+  white-space: pre-line;
+}
+.rtLayout h3 {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 12px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+#rtStatus {
+  display: block;
+  color: var(--mint);
+  font-size: 16px;
+}
+#rtMode,
+#rtReport,
+#rtPoint {
+  font-size: 13px;
+  color: var(--muted);
+}
+#rtPoint {
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+#rtRoute {
+  color: #ff99d1;
+}
+.rtLegend,
+.rtControls,
+.rtLegend label,
+.rtLegend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rtLegend,
+.rtControls {
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.rtControls button {
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+#rtSeek {
+  flex: 1;
+  min-width: 50px;
+  accent-color: var(--mint);
+}
+.rtLegend span::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #39dfca;
+}
+.rtLegend span:nth-of-type(2)::before {
+  background: #ffb452;
+}
+.rtLegend span:nth-of-type(3)::before {
+  background: #b58bff;
+}
+.rtLegend span:nth-of-type(4)::before {
+  background: #fff35a;
+}
+.rtLegend span:nth-of-type(5)::before {
+  background: #7dbaff;
+}
+.rtLegend span:nth-of-type(6)::before {
+  background: #ff3848;
+}
+@media (max-width: 840px) {
+  .rtLayout {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .rtLayout aside {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    font-size: 12px;
+    padding: 9px;
+  }
+  #rtMode {
+    grid-column: 2/-1;
+  }
+  .rtLayout aside h3 {
+    grid-row: 2;
+    margin: 0;
+  }
+  .rtLayout aside div {
+    grid-row: 3;
+  }
+}

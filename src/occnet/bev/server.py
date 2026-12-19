@@ -101,6 +101,7 @@ class Dashboard:
         self.preview_lock = threading.Lock()
         self.destination = None
         self.rail_model = None
+        self.canoe = None
         self.trial = None
         self.clips = {}
         self.stop = threading.Event()
@@ -150,6 +151,7 @@ class Dashboard:
                 mode=self.mode,
                 replay=bool(self.videos),
                 trial=self.trial,
+                realtime=self.canoe is not None,
                 videoNames=list(self.videos),
                 landmarks=bool(self.landmarks),
                 host=self.host,
@@ -462,7 +464,7 @@ def handler(app):
                 f"localhost:{self.server.server_port}",
             )
 
-        def stream_preview(self, req):
+        def stream_frames(self, source):
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.send_header("Cache-Control", "no-store")
@@ -470,7 +472,7 @@ def handler(app):
             self.end_headers()
             self.connection.settimeout(3)
             try:
-                with closing(app.preview(req)) as frames:
+                with closing(source) as frames:
                     try:
                         for frame in frames:
                             self.wfile.write(encode(frame) + b"\n")
@@ -490,6 +492,7 @@ def handler(app):
                 return self.respond(encode(app.info()))
             files = {
                 "/": ("index.html", "text/html"),
+                "/realtime.js": ("realtime.js", "text/javascript"),
                 "/ui.js": ("ui.js", "text/javascript"),
                 "/ui.css": ("ui.css", "text/css"),
             }
@@ -536,7 +539,14 @@ def handler(app):
             if (
                 not self.valid()
                 or self.path
-                not in ("/control", "/reef", "/devices", "/preview", "/destination")
+                not in (
+                    "/control",
+                    "/reef",
+                    "/devices",
+                    "/preview",
+                    "/destination",
+                    "/realtime",
+                )
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get_content_type() != "application/json"
             ):
@@ -552,7 +562,13 @@ def handler(app):
                 if self.path == "/devices":
                     return self.respond(encode([asdict(d) for d in devices.scan()]))
                 if self.path == "/preview":
-                    return self.stream_preview(req)
+                    return self.stream_frames(app.preview(req))
+                if self.path == "/realtime":
+                    if not app.canoe:
+                        raise ValueError("CANOE 입력을 지정하세요.")
+                    return self.stream_frames(
+                        app.canoe.stream(lambda: app.mode in ("stop", "demo"))
+                    )
                 if self.path == "/destination":
                     app.set_destination(req)
                     return self.respond(encode(dict(ok=True)))

@@ -23,6 +23,14 @@ class Scene:
         )
         if self.device == "mps":
             self.net.half()
+        # Normalize each possible byte once. Preserve the original rounding at
+        # the model input, including half precision on Apple GPUs.
+        values = np.arange(256, dtype=np.float32)[:, None] / 255
+        self.rgb_lut = (
+            ((values - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225])
+            .astype(np.float16 if self.device == "mps" else np.float32)
+            .reshape(256, 1, 3)
+        )
         ids = self.net.config.label2id
         self.groups = [
             [ids[k] for k in group]
@@ -37,12 +45,8 @@ class Scene:
     def predict(self, frame):
         import torch
 
-        rgb = cv2.resize(frame, (768, 384), interpolation=cv2.INTER_AREA)[:, :, ::-1]
-        x = (rgb.astype(np.float32) / 255 - [0.485, 0.456, 0.406]) / [
-            0.229,
-            0.224,
-            0.225,
-        ]
+        bgr = cv2.resize(frame, (768, 384), interpolation=cv2.INTER_AREA)
+        x = cv2.LUT(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), self.rgb_lut)
         with torch.inference_mode():
             x = (
                 torch.from_numpy(x)

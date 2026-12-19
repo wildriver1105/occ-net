@@ -33,6 +33,12 @@ def dashboard(
         file_okay=False,
         help="Local UPerNet ADE20K folder for camera rail filtering",
     ),
+    canoe: Path | None = typer.Option(
+        None,
+        exists=True,
+        file_okay=False,
+        help="Original CANOE sample folder for clocked online inference",
+    ),
     visual_trial: Path | None = typer.Option(
         None, exists=True, file_okay=False, help="Offline visual route trial directory"
     ),
@@ -80,6 +86,12 @@ def dashboard(
             raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
         app.rail_model = rail_model
+        if canoe:
+            if not rail_model:
+                raise ValueError("--canoe requires --rail-model")
+            from .realtime import Replay
+
+            app.canoe = Replay(canoe, rail_model, out)
         if visual_trial:
             app.load_trial(visual_trial)
         if trim_host:

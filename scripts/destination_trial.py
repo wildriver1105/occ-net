@@ -11,127 +11,35 @@ import subprocess
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.spatial.transform import Rotation
-
-from occnet.bev.destination import direct, WaterTrack, paint_band
-from occnet.bev.foreground import RailTracker
-from occnet.geometry import CameraModel
-from occnet.route.navigation import Pose, ecef
-from occnet.route.projection import View, Settings
+from occnet.bev.canoe import samples, Calculation, FREEBOARD
+from occnet.bev.destination import paint_band
+from occnet.route.navigation import ecef
 
 SOURCE = "https://canoe-data.s3.amazonaws.com/canoe-2025-08-21-19-16/"
 CREDIT = "CANOE · ASRL, University of Toronto · CC BY 4.0 · retimed, scaled, annotated"
-# Estimate the water plane 15 cm below the median boat origin, not the GNSS altitude.
-FREEBOARD = 0.15
-
-
-def samples(folder):
-    def read(name):
-        return np.loadtxt(folder / (name + "_poses.csv"), skiprows=1, delimiter=",")
-
-    cam, boat, nav = map(read, ("cam_left", "boat", "novatel"))
-    if len(cam) != 720 or not np.all(
-        (np.diff(cam[:, 0]) > 95000) & (np.diff(cam[:, 0]) < 105000)
-    ):
-        raise ValueError("Expected the 10 Hz CANOE sample")
-
-    def sync(rows):
-        if (
-            rows[0, 0] > cam[0, 0]
-            or rows[-1, 0] < cam[-1, 0]
-            or np.any(np.diff(rows[:, 0]) <= 0)
-        ):
-            raise ValueError("Navigation timestamps do not cover this clip")
-        return np.stack(
-            [np.interp(cam[:, 0], rows[:, 0], col) for col in rows.T], axis=1
-        )
-
-    gps = np.degrees(sync(nav)[:, -3:-1])
-    hull = sync(boat)
-
-    # CANOE uses passive C1 @ C2 @ C3. Independently check with measured velocities.
-    def orientation(data):
-        basis = Rotation.from_euler("XYZ", -data[:, 4:7]).as_matrix()
-        error = np.linalg.norm(
-            (basis @ data[:, 13:16, None])[:, :, 0] - data[:, 7:10], axis=1
-        )
-        if error.max() > 0.01:
-            raise ValueError("Unexpected pose convention")
-        return basis
-
-    basis = orientation(cam)
-    forward = orientation(hull)[:, :, 0]
-    heading = np.degrees(np.arctan2(forward[:, 0], forward[:, 1])) % 360
-    lens = CameraModel(
-        "left", 2048, 1152, np.loadtxt(folder / "P_cam.txt")[:3, :3], np.zeros(5)
-    )
-    water = np.median(hull[:, 3]) - FREEBOARD
-    cfg = Settings(height_m=1, hfov_deg=lens.hfov_deg)
-    views = []
-    for i, (lat, lon) in enumerate(gps):
-        v = View(Pose(lat, lon, heading[i], 0, 0), lens, cfg)
-        v.basis = basis[i, [1, 0, 2]].copy()
-        v.basis[2] *= -1
-        v.eye = np.r_[cam[i, [2, 1]] - hull[i, [2, 1]], water - cam[i, 3]]
-        views.append(v)
-    return cam[:, 0], gps, hull[:, [2, 1]], heading, views
 
 
 def analyze(folder):
     cache = folder / "detection"
     data = json.loads((cache / "inference.json").read_text())
-    stamps, gps, ne, head, views = samples(folder)
+    readings = samples(folder)
     if data["sha256"] != hashlib.sha256((folder / "cam.mp4").read_bytes()).hexdigest():
         raise ValueError("Camera recording mismatch")
-    destination = tuple(gps[-1])
-    initial = views[0].local
-    tracker = RailTracker()
-    track = WaterTrack()
+    destination = readings[-1].position
+    calculation = Calculation(readings[0], destination)
     records = []
     cap = cv2.VideoCapture(str(folder / "cam.mp4"))
     try:
-        for i, (view, det) in enumerate(zip(views, data["frames"], strict=True)):
+        for i, (reading, det) in enumerate(zip(readings, data["frames"], strict=True)):
             ok, im = cap.read()
             if not ok or det["frame"] != i or im.shape[:2] != (1152, 2048):
                 raise ValueError("Wrong frame or lens")
             maps = cv2.resize(cv2.imread(str(cache / f"{i:05}.png"), -1), (640, 360))
-            own, hidden = tracker.update(maps, stamps[i] / 1e6, im)
-            hidden |= (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48)
-            mask = hidden.astype(np.uint8)
-            for x, y in det["buoys"]:
-                if not own[y, x]:
-                    cv2.circle(mask, (x, y), 8, 1, -1)
-            info, route = direct(view.local, head[i], destination)
-            target = view.local.ne(ecef(destination))
-            pos = initial.ne(view.local.origin)
-            info.update(
-                frame=i,
-                t_s=(stamps[i] - stamps[0]) / 1e6,
-                utc_us=int(stamps[i]),
-                heading_deg=head[i],
-                position=gps[i].tolist(),
-                track_ne=pos.tolist(),
-                eye_height_m=-view.eye[2],
-                vector_error_m=float(np.linalg.norm(target - (ne[-1] - ne[i]))),
-                pixels=[],
-                detour=False,
+            info, _ = calculation.update(i, reading, im, maps, det["buoys"])
+            target = reading.view.local.ne(ecef(destination))
+            info["vector_error_m"] = float(
+                np.linalg.norm(target - (readings[-1].ne - reading.ne))
             )
-            if route is not None:
-                uv = view.project(np.array([[*target, 0.0]]))[0]
-                if np.isfinite(uv).all():
-                    info["aim"] = uv.tolist()
-                path = track.update(
-                    info["t_s"], view, np.zeros(2), route[1], mask > 0, 1.2, 2.0
-                )
-                if path:
-                    info.update(
-                        pixels=path["pixels"].tolist(),
-                        edges=path["edges"].tolist(),
-                        outer=path["outer"].tolist(),
-                        reach_m=path["reach_m"],
-                        offset_m=path["offset_m"],
-                        detour=path["detour"],
-                    )
             records.append(info)
     finally:
         cap.release()
