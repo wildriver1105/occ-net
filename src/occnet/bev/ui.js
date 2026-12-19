@@ -753,7 +753,7 @@ function camera() {
           : plan?.[mode] > 0 && plan.status !== "unverified"
             ? goal
               ? plan.status === "water"
-                ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.maneuver ? "선회 반영" : "선회 미검증"}`
+                ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : plan.maneuver?.course_bias_deg === 0 ? "목적지 직행" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.maneuver ? "선회 반영" : "선회 미검증"}`
                 : "직행 기준선 · 통항 미검증"
               : `분홍 선 · 계획 항로 ${plan.leg}구간` +
                 (state.mode === "demo" ? " (합성)" : " · 통항 미검증")

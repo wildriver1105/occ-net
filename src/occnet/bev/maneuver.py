@@ -13,6 +13,7 @@ import numpy as np
 from .detour import peak, priority_map, straight_strip, strip_pixels
 
 KNOT = 1852 / 3600
+COURSE_OFFSETS = tuple(range(-36, 37, 3))
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def trajectories(heading, goal, motion, end):
     # Bound translation and rotation per swept hull sample.
     dt = min(0.35, 0.25 / vmax, math.radians(4) / rate_max)
     steps = min(220, math.ceil(min(40.0, 1.45 * end / speed + limits.delay_s) / dt))
-    offsets = np.radians(np.arange(-36, 37, 3))
+    offsets = np.radians(COURSE_OFFSETS)
     shape = len(offsets), steps + 1
     ne = np.zeros((*shape, 2))
     yaw = np.full(shape, math.radians(heading))
@@ -209,7 +210,12 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
     prior = view.local.ne(previous) - ref if previous is not None else None
     stride = max(1, int(0.65 / (times[1] * speed)))
     best, score = None, -math.inf
-    for i, (a, b) in enumerate(zip(starts, last)):
+    # Check the destination course before biased alternatives.
+    # This still simulates yaw, reaction time, wind and current.
+    direct = COURSE_OFFSETS.index(0)
+    clear_course = None
+    for i in (direct, *range(direct), *range(direct + 1, len(last))):
+        a, b = starts[i], last[i]
         if a == 0 or b <= a + 1:
             continue
         band = uv[i, :, a:b]
@@ -226,19 +232,39 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
             continue
         points = ne[i, a:b]
         lateral = points @ side
+        # A short clear prefix is not a clear course. Require the simulated
+        # hull to have passed every check up to the local planning horizon.
+        if (
+            i == direct
+            and risk <= 1
+            and b == last[i]
+            and b < len(times)
+            and progress[i, b] > end
+        ):
+            clear_course = progress[i, a:b], lateral
         change = 0.0
         if prior is not None and np.all(np.diff(prior @ axis) > 0):
             check = min(b - 1, a + int(2 / (speed * times[1])))
-            old = np.interp(progress[i, [a, check]], prior @ axis, prior @ side)
-            change = np.sum((lateral[[0, check - a]] - old) ** 2)
+            stations = progress[i, [a, check]]
+            old = np.interp(stations, prior @ axis, prior @ side)
+            if clear_course is not None:
+                # Move the continuity reference back towards the unblocked
+                # trajectory instead of perpetuating the last avoidance turn.
+                reconnect = np.interp(stations, *clear_course) - old
+                old += reconnect * (0.1 / max(0.1, math.hypot(*reconnect)))
+            change = math.hypot(*(lateral[[0, check - a]] - old))
         offset = float(np.max(abs(lateral)))
         gain = distance - np.linalg.norm(goal - points[-1])
+        # Ignore tiny differences between exposures. Resist larger jumps,
+        # but never let an old detour carry an unlimited cost to leave it.
+        turn = np.sum(abs(np.diff(yaw[i, :b])))
         value = (
             gain
             - 0.65 * offset
-            - 5 * change
+            - min(6.0, 10 * max(0, change - 0.05) ** 2)
             - 0.32 * max(0, risk - 1)
-            - 0.15 * np.sum(abs(np.diff(yaw[i, :b])))
+            - 0.5 * turn
+            - 0.02 * abs(COURSE_OFFSETS[i])
         )
         if value <= score or gain <= 0:
             continue
@@ -251,8 +277,9 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
             outer=band[3:5, :count],
             offset_m=offset,
             reach_m=float(progress[i, b - 1]),
-            detour=offset > 0.1,
+            detour=i != direct and offset > 0.1,
             maneuver=dict(
+                course_bias_deg=COURSE_OFFSETS[i],
                 peak_yaw_dps=math.degrees(peak_rate),
                 min_radius_m=speed / peak_rate if peak_rate > 1e-7 else None,
                 end_s=float(times[b - 1]),
@@ -260,6 +287,8 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
                 first_turn_deg=math.degrees(yaw[i, a] - yaw[i, 0]),
             ),
         )
+        if i == direct and clear_course is not None and change <= 0.05:
+            break
     return (
         (best, "replan" if best["detour"] else "direct")
         if best

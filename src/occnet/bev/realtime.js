@@ -270,7 +270,9 @@ const realtime = (() => {
           ? (holds[r.method] ?? "표시 보류")
           : r.detour
             ? (r.side === "port" ? "좌현" : "우현") + " 우회"
-            : "직진 후보";
+            : r.maneuver?.course_bias_deg === 0 && r.offset_m > 0.1
+              ? "목적지 직행 · 선수 정렬"
+              : "직진 후보";
     const reasons = r.conflicts.flatMap((n, k) => (n ? [labels[k]] : []));
     by("Route").textContent = enabled("Path")
       ? `기주 · ${route} · 남은 ${fixed(r.distance_m)} m`

@@ -16,6 +16,53 @@ CALM = MotionInput(LIMITS, 0.7, 0, 0, 0, 0, 0, "test")
 
 
 class ManeuverTest(unittest.TestCase):
+    def test_power_rejoins_direct_course_after_obstacle_clears(self):
+        cfg = Settings(height_m=1, hfov_deg=95)
+        view = View(Pose(35, 129, 0, 0, 0), cfg.camera(640, 360), cfg)
+        goal = ecef(view.local.latlon(np.array([24.0, 0.0])))
+        mask = np.zeros((360, 640), bool)
+        mask[204:208, 318:323] = True
+        track = WaterTrack()
+
+        def run(i):
+            return track.update(
+                i / 10, view, np.zeros(2), goal, mask, 1.2, 2, heading=0, motion=CALM
+            )
+
+        initial = run(0)
+        self.assertTrue(initial["detour"])
+        self.assertGreater(initial["reach_m"], 20)
+        mask[:] = False
+        offsets = [initial["offset_m"]] + [run(i)["offset_m"] for i in range(1, 13)]
+        self.assertTrue(np.all(np.diff(offsets) <= 1e-7))
+        self.assertGreater(offsets[1], 0.1)
+        self.assertLess(offsets[-1], 1e-6)
+        self.assertEqual(track.method, "direct")
+        # A reappearing obstruction must invalidate the direct preference.
+        mask[204:208, 318:323] = True
+        self.assertTrue(run(13)["detour"])
+
+    def test_correcting_for_current_is_not_avoidance(self):
+        cfg = Settings(height_m=1, hfov_deg=95)
+        view = View(Pose(35, 129, 0, 0, 0), cfg.camera(640, 360), cfg)
+        target = ecef(view.local.latlon(np.array([16.0, 0.0])))
+        motion = replace(CALM, current_kn=0.25, current_to_deg=90)
+        path = WaterTrack().update(
+            0,
+            view,
+            np.zeros(2),
+            target,
+            np.zeros((360, 640), bool),
+            1.2,
+            2,
+            heading=0,
+            motion=motion,
+        )
+        self.assertFalse(path["detour"])
+        self.assertGreater(path["offset_m"], 0.1)
+        self.assertEqual(path["maneuver"]["course_bias_deg"], 0)
+        self.assertLess(path["maneuver"]["first_turn_deg"], 0)
+
     def test_rollouts_obey_speed_turn_radius_rate_acceleration_and_delay(self):
         for speed in (0.5, 1.5, 4.0):
             ne, yaw, rate, t = trajectories(
