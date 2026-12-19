@@ -98,6 +98,7 @@ class Dashboard:
         self.trim_endpoint = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
+        self.rail_model = None
         self.trial = None
         self.clips = {}
         self.stop = threading.Event()
@@ -113,13 +114,21 @@ class Dashboard:
         self.last = (time.monotonic(), encode(dict(data, mode=self.mode)))
 
     def load_trial(self, folder):
-        """Only serve the explicitly enabled comparison pair, never user paths."""
+        """Serve only known filenames in the explicitly enabled trial directory."""
         report = json.loads((folder / "report.json").read_text())
         self.trial = dict(
             frames=int(report["frames"]),
             candidates=int(report["statuses"].get("candidate", 0)),
             vessels=int(report["vessel_frames"]),
+            foreground=report.get("foreground"),
+            detours=int(report.get("detours", 0)),
+            ignored=int(report.get("ignored_buoy_hits", 0)),
         )
+        choice = folder / "camera-choice.mp4"
+        self.trial["choice"] = choice.is_file()
+        self.clips.clear()
+        if self.trial["choice"]:
+            self.clips["/trial/camera-choice.mp4"] = choice
         for name in ("review.mp4", "source.mp4"):
             path = folder / name
             if not path.is_file():
@@ -278,18 +287,23 @@ class Dashboard:
 
     def run(self):
         try:
-            detector = None
+            detector = scene = None
             if self.mode in ("live", "replay"):
                 import torch
                 from ..farms.detect import Detector
 
                 torch.set_num_threads(3)
                 detector = Detector()
+                if self.rail_model:
+                    from .foreground import Scene
+
+                    scene = Scene(self.rail_model)
             engine = Engine(
                 self.profile,
                 detector,
                 demo.COURSE if self.mode == "demo" else self.route,
                 demo=self.mode == "demo",
+                scene=scene,
             )
             if self.mode == "demo":
                 base = time.monotonic()

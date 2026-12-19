@@ -27,6 +27,12 @@ def dashboard(
         None, help="First exposure timestamp in sensor log time"
     ),
     route: Path | None = typer.Option(None, exists=True, dir_okay=False),
+    rail_model: Path | None = typer.Option(
+        None,
+        exists=True,
+        file_okay=False,
+        help="Local UPerNet ADE20K folder for camera rail filtering",
+    ),
     visual_trial: Path | None = typer.Option(
         None, exists=True, file_okay=False, help="Offline visual route trial directory"
     ),
@@ -73,6 +79,7 @@ def dashboard(
         if voyage_id is not None and (not voyage_id.strip() or videos):
             raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
+        app.rail_model = rail_model
         if visual_trial:
             app.load_trial(visual_trial)
         if trim_host:

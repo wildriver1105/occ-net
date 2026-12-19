@@ -13,30 +13,17 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from transformers import UperNetForSemanticSegmentation
+from occnet.bev.foreground import RailTracker, Scene
 
 from buoy_areas import expand, groups
-from buoy_routes import passage
 from occnet.farms.detect import Detector
 
 
 @torch.inference_mode()
 def infer(video, model, out):
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
     cv2.setNumThreads(1)
     torch.set_num_threads(4)
-    net = (
-        UperNetForSemanticSegmentation.from_pretrained(
-            model, local_files_only=True, use_safetensors=True
-        )
-        .eval()
-        .to(device)
-    )
-    if device == "mps":
-        net.half()
-    ids = net.config.label2id
-    water = [ids[k] for k in ("water", "sea", "river", "lake")]
-    boat = [ids[k] for k in ("boat", "ship")]
+    scene = Scene(model)
     detector = Detector()
     cap = cv2.VideoCapture(str(video))
     frames = []
@@ -47,31 +34,10 @@ def infer(video, model, out):
             if not ok:
                 break
             image = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
-            rgb = cv2.resize(frame, (768, 384), interpolation=cv2.INTER_AREA)[
-                :, :, ::-1
-            ]
-            x = (rgb.astype(np.float32) / 255 - [0.485, 0.456, 0.406]) / [
-                0.229,
-                0.224,
-                0.225,
-            ]
-            x = torch.from_numpy(x).permute(2, 0, 1)[None].to(device, net.dtype)
-            logits = net.decode_head(net.backbone(x).feature_maps)
-            prob = logits.float().softmax(1)[0]
-            maps = (
-                torch.stack(
-                    [prob[water].sum(0), prob[boat].sum(0), prob[ids["sky"]]], -1
-                )
-                .cpu()
-                .numpy()
-            )
-            if not np.isfinite(maps).all():
-                raise ValueError("Invalid probabilities")
+            maps = scene.predict(frame)
             detections = detector.predict(image)
             number = len(frames)
-            if not cv2.imwrite(
-                str(out / f"{number:05d}.png"), np.rint(maps * 255).astype(np.uint8)
-            ):
+            if not cv2.imwrite(str(out / f"{number:05d}.png"), maps):
                 raise OSError(out)
             frames.append(
                 dict(
@@ -82,7 +48,7 @@ def infer(video, model, out):
             )
             if number % 50 == 0:
                 print(
-                    device,
+                    scene.device,
                     number,
                     round(float(maps[:, :, 1].max()), 2),
                     len(detections),
@@ -101,9 +67,6 @@ def infer(video, model, out):
         cap.release()
 
 
-# Hand-marked field of view for this specific clip, in 640x360 analysis pixels.
-# The rail is below this band. The right edge has a fixed deck fitting.
-TOP, BOTTOM, RIGHT = 130, 212, 600
 SOURCE_SHA = "57ef78450dc5ac47c315c65df44e7be140e7ec13907777b9fa777eff7965586f"
 SOURCE = "https://commons.wikimedia.org/wiki/File:Ferry_from_Bainbridge_Island_to_Seattle_-_20180805123748.webm"
 CREDIT = (
@@ -111,81 +74,162 @@ CREDIT = (
 )
 
 
-def evaluate(maps, buoys, history, width=480, previous=None):
-    water, boat, _ = cv2.split(maps)
-    roi = np.zeros_like(water)
-    roi[TOP:BOTTOM, :RIGHT] = 1
-    vessels = ((boat >= 48) & (roi == 1)).astype(np.uint8)
-    obstacles = groups(buoys, water.shape)
-    for point in buoys:
-        cv2.circle(obstacles, tuple(point), 5, 1, -1)
-    blocked = expand(obstacles | vessels, 15) > 0
-    free = (water >= 220) & ~blocked & (roi == 1)
-    left = (640 - width) // 2
-    trial = passage(free[TOP:BOTTOM, left : left + width])
-    # Do not jump sideways to a ribbon that starts beyond the central approach.
-    near = blocked[BOTTOM - 20 : BOTTOM, 290:350].any()
-    reason = (
-        "obstacle" if near else "insufficient_water" if trial is None else "candidate"
-    )
-    polygon = []
-    if reason == "candidate":
-        pixels = np.rint(trial[0] * [width - 1, BOTTOM - TOP - 1] + [left, TOP]).astype(
-            np.int32
+# All margins below are image pixels on the 640 x 360 analysis grid.
+T = np.linspace(0, 1, 41)
+RADIUS = np.rint(10 - 6 * T).astype(int)
+OFFSETS = np.arange(0, 151, 6)[:, None] * np.array([1, -1])
+# Offset entry when the near centre itself is obstructed, bend around the
+# obstruction, and converge towards the centre as far as visibility allows.
+CURVES = np.array(
+    [
+        d * (start * (1 - T) + end * T + bend * 4 * T * (1 - T))
+        for d in OFFSETS.ravel()
+        for start, end, bend in (
+            (0.65, 0.15, 0.62),
+            (0.8, 0.55, 0.45),
+            (1, 1, 0.45),
+            (0.1, 0.4, 0.85),
+            (0.8, 0, 0.25),
         )
-        history.append(pixels)
-        if len(history) < 5:
-            reason = "confirming"
-        else:
-            smooth = np.rint(np.median(history, axis=0)).astype(np.int32)
-            # Prefer a straight, centered ribbon of the same extent when the
-            # entire footprint plus margin is visible. Never coast through a gap.
-            safe = expand((~free).astype(np.uint8), 4) == 0
-            centered = smooth.copy()
-            for i, j in [(0, 3), (1, 2)]:
-                centered[[i, j], 0] += 320 - int(centered[[i, j], 0].mean())
-            footprint = cv2.fillPoly(np.zeros_like(water), [centered], 1)
-            if not (footprint.astype(bool) & ~safe).any():
-                smooth = centered
-            if previous:
-                last = np.array(previous, dtype=np.int32)
-                smooth = last + np.clip(smooth - last, -2, 2)
-            area = cv2.fillPoly(np.zeros_like(water), [smooth], 1)
-            if (area.astype(bool) & ~safe).any():
-                reason = "insufficient_water"
-                history.clear()
-            else:
-                polygon = smooth.tolist()
-    else:
-        history.clear()
+    ]
+)
+
+
+def ribbon(line):
+    delta = np.column_stack([RADIUS, np.zeros_like(RADIUS)])
+    return np.concatenate([line - delta, (line + delta)[::-1]]).astype(np.int32)
+
+
+def fits(line, safe):
+    poly = ribbon(line)
+    if (poly < 0).any() or (poly >= safe.shape[::-1]).any():
+        return False
+    area = cv2.fillPoly(np.zeros(safe.shape, np.uint8), [poly], 1)
+    return not np.any(area & ~safe)
+
+
+class Corridor:
+    def __init__(self):
+        self.history = deque(maxlen=7)
+        self.last = None
+        self.time = None
+
+    def clear(self, status):
+        self.history.clear()
+        self.last = None
+        return dict(status=status, polygon=[], line=[], detour=False)
+
+    def search(self, free, blocked, occluded, timestamp):
+        if self.time is not None and not 0 < timestamp - self.time <= 0.15:
+            self.clear("confirming")
+        self.time = timestamp
+        h, w = free.shape
+        mid = w // 2
+        cols = slice(w // 4, 3 * w // 4)
+        water = free[:, cols]
+        enough = water.any(0)
+        if enough.mean() < 0.5:
+            return self.clear("insufficient_water")
+        upper = int(np.median(water.argmax(0)[enough]))
+        floor = np.where(occluded[:, cols].any(0), occluded[:, cols].argmax(0), h)
+        lower = int(np.percentile(floor, 25))
+        far, near = upper + 10, lower - 10
+        if near - far < 24:
+            return self.clear("insufficient_water")
+        safe = expand((~free).astype(np.uint8), 4) == 0
+        yy = np.rint(near + T * (far - near)).astype(np.int32)
+        xx = np.rint(mid + CURVES).astype(np.int32)
+        # Check the actual horizontal extent at every sampled row.
+        prefix = np.pad(np.cumsum(~safe, axis=1), ((0, 0), (1, 0)))
+        valid = (prefix[yy, xx + RADIUS + 1] == prefix[yy, xx - RADIUS]).all(1)
+        straight = np.column_stack([np.full_like(yy, mid), yy])
+        direct = fits(straight, safe)
+        score = np.abs(CURVES).mean(1)
+        if self.last is not None:
+            score += 0.45 * np.abs(xx - self.last[:, 0]).mean(1)
+        best = None
+        for i in np.argsort(np.where(valid, score, np.inf), kind="stable"):
+            if not valid[i]:
+                break
+            line = np.column_stack([xx[i], yy])
+            if fits(line, safe):
+                best = line
+                break
+        if best is None:
+            return self.clear(
+                "obstacle" if blocked[far : near + 1].any() else "insufficient_water"
+            )
+        if (
+            self.last is None
+            and self.history
+            and np.abs(self.history[-1] - best).max() > 12
+        ):
+            self.history.clear()
+        self.history.append(best)
+        if len(self.history) < 5:
+            return dict(status="confirming", polygon=[], line=[], detour=False)
+        line = np.rint(np.median(self.history, axis=0)).astype(np.int32)
+        if self.last is not None:
+            change = line - self.last
+            line = self.last + np.where(np.abs(change) <= 1, 0, np.clip(change, -2, 2))
+        # Smoothing can cut a corner or retain a newly obstructed pixel.
+        if not fits(line, safe):
+            return self.clear("obstacle" if not direct else "insufficient_water")
+        self.last = line
+        return dict(
+            status="candidate",
+            polygon=ribbon(line).tolist(),
+            line=line.tolist(),
+            detour=not direct,
+            offset_px=int(np.max(np.abs(line[:, 0] - mid))),
+        )
+
+
+def evaluate(maps, buoys, tracker, corridor, timestamp, image=None):
+    water, boat, _, _ = cv2.split(maps)
+    own, occluded = tracker.update(maps, timestamp, image)
+    vessels = (boat >= 48).astype(np.uint8)
+    visible = [(x, y) for x, y in buoys if not own[y, x]]
+    obstacles = groups(visible, water.shape)
+    for point in visible:
+        cv2.circle(obstacles, point, 5, 1, -1)
+    blocked = expand(obstacles | vessels, 15) > 0
+    free = (water >= 220) & ~blocked & ~occluded
+    result = corridor.search(free, blocked, occluded, timestamp)
     outlines = cv2.findContours(vessels, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     outlines = [p for p in outlines if cv2.contourArea(p) >= 18]
-    result = dict(
-        status=reason,
-        polygon=polygon,
+    result.update(
         vessel_regions=len(outlines),
-        ignored_buoy_hits=sum(not int(roi[y, x]) for x, y in buoys),
+        ignored_buoy_hits=len(buoys) - len(visible),
+        retained_buoys=visible,
+        own_pixels=int(own.sum()),
     )
-    return result, outlines
+    return result, outlines, own
 
 
-def analyze(cache):
+def analyze(cache, cap):
     data = json.loads((cache / "inference.json").read_text())
     if data["sha256"] != SOURCE_SHA or len(data["frames"]) != 311:
-        raise ValueError("The exclusion mask is only for the Seattle fixture")
-    full, central = deque(maxlen=7), deque(maxlen=7)
-    previous = None
+        raise ValueError("Wrong recording for the Seattle comparison")
+    tracker, corridor = RailTracker(), Corridor()
     for record in data["frames"]:
-        maps = cv2.imread(str(cache / f"{record['frame']:05d}.png"))
-        if maps is None:
-            raise ValueError("Missing scene probabilities")
+        maps = cv2.imread(
+            str(cache / f"{record['frame']:05d}.png"), cv2.IMREAD_UNCHANGED
+        )
+        if maps is None or maps.shape[-1] != 4:
+            raise ValueError("Rebuild scene probabilities with the rail channel")
         maps = cv2.resize(maps, (640, 360))
-        baseline, _ = evaluate(maps, record["buoys"], full, 640)
-        record["full_width_status"] = baseline["status"]
-        result, contours = evaluate(maps, record["buoys"], central, previous=previous)
-        previous = result["polygon"]
+        ok, frame = cap.read()
+        if (
+            not ok
+            or abs(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 - record["time"]) > 0.002
+        ):
+            raise ValueError("Timing mismatch")
+        result, contours, own = evaluate(
+            maps, record["buoys"], tracker, corridor, record["time"], frame
+        )
         record.update(result)
-        yield record, contours
+        yield record, contours, own, frame
 
 
 @lru_cache
@@ -195,30 +239,36 @@ def font(size, weight=4):
     )
 
 
-def draw(frame, record, contours):
+def draw(frame, record, contours, own):
     amber = (64, 180, 255)
     mint = (205, 246, 78)
     layer = frame.copy()
+    mask = cv2.resize(
+        own.astype(np.uint8), (1280, 720), interpolation=cv2.INTER_NEAREST
+    )
+    layer[mask > 0] = (255, 157, 66)
+    cv2.drawContours(
+        frame,
+        cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0],
+        -1,
+        (255, 181, 90),
+        2,
+        cv2.LINE_AA,
+    )
+    for x, y in record["retained_buoys"]:
+        cv2.circle(frame, (x * 2, y * 2), 5, amber, 2, cv2.LINE_AA)
     for contour in contours:
         shape = contour * 2
         cv2.drawContours(layer, [shape], -1, amber, -1)
         cv2.drawContours(frame, [shape], -1, amber, 3, cv2.LINE_AA)
     if record["polygon"]:
         pts = np.array(record["polygon"], np.int32) * 2
-        cv2.fillConvexPoly(layer, pts, mint)
+        cv2.fillPoly(layer, [pts], mint)
         cv2.polylines(frame, [pts], True, mint, 2, cv2.LINE_AA)
-        near = (pts[0] + pts[3]) // 2
-        far = (pts[1] + pts[2]) // 2
-        for color, weight in [((60, 70, 35), 5), ((245, 255, 245), 2)]:
-            cv2.line(frame, near, far, color, weight, cv2.LINE_AA)
-        for x, y in (np.int32(near * (1 - t) + far * t) for t in (0.21, 0.54, 0.84)):
+        spine = np.array(record["line"], np.int32) * 2
+        for i in range(0, len(spine) - 1, 6):
             cv2.polylines(
-                frame,
-                [np.array([[x - 8, y + 5], [x, y - 2], [x + 8, y + 5]])],
-                False,
-                (255, 255, 255),
-                3,
-                cv2.LINE_AA,
+                frame, [spine[i : i + 4]], False, (250, 255, 255), 3, cv2.LINE_AA
             )
     cv2.addWeighted(layer, 0.26, frame, 0.74, 0, frame)
     image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
@@ -226,9 +276,11 @@ def draw(frame, record, contours):
     ink = (6, 24, 37, 230)
     status = record["status"]
     msg = {
-        "candidate": "가시 수면 · 통로 후보",
+        "candidate": "측면 수면 · 우회 후보"
+        if record["detour"]
+        else "측면 수면 · 통로 후보",
         "confirming": "연속 관측 확인 중",
-        "obstacle": "중앙 장애물 · 표시 보류",
+        "obstacle": "우회 공간 부족 · 보류",
         "insufficient_water": "수면 근거 부족 · 표시 보류",
     }[status]
     accent = mint[::-1] if record["polygon"] else amber[::-1]
@@ -241,7 +293,7 @@ def draw(frame, record, contours):
     pen.rectangle((0, 626, 1280, 720), fill=ink)
     pen.text(
         (32, 655),
-        "시애틀행 페리    /    영상 좌표만 사용    ·    항해용 아님",
+        "측면 영상    /    파랑  선체 추정     주황  장애물 추정     민트  수면 후보    ·    항해용 아님",
         font=font(21),
         anchor="lm",
         fill="white",
@@ -306,7 +358,7 @@ def encoder(path):
 
 def render(video, cache, out):
     if hashlib.sha256(video.read_bytes()).hexdigest() != SOURCE_SHA:
-        raise ValueError("Wrong video for this camera mask")
+        raise ValueError("Wrong video for this comparison")
     out.mkdir(parents=True, exist_ok=True)
     records = []
     cap = cv2.VideoCapture(str(video))
@@ -315,17 +367,10 @@ def render(video, cache, out):
             encoder(out / "source.mp4") as original,
             encoder(out / "review.mp4") as marked,
         ):
-            for record, contours in analyze(cache):
-                ok, frame = cap.read()
-                if (
-                    not ok
-                    or abs(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 - record["time"])
-                    > 0.002
-                ):
-                    raise ValueError("Timing mismatch")
+            for record, contours, own, frame in analyze(cache, cap):
                 frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
                 raw = frame.tobytes()
-                annotated = draw(frame, record, contours)
+                annotated = draw(frame, record, contours, own)
                 # Preserve the source's initial two-tick frame when encoding at 30 fps.
                 for _ in range(2 if record["frame"] == 0 else 1):
                     original.write(raw)
@@ -338,11 +383,21 @@ def render(video, cache, out):
         credit=CREDIT,
         sha256=SOURCE_SHA,
         frames=len(records),
-        roi=[0, TOP, RIGHT, BOTTOM],
-        search_width=480,
+        foreground="semantic_temporal",
+        view="side",
+        navigation_overlay=False,
+        detours=sum(r["detour"] for r in records),
+        rail_frames=sum(r["own_pixels"] > 0 for r in records),
+        max_step_px=max(
+            (
+                int(np.abs(np.subtract(a["line"], b["line"])).max())
+                for a, b in zip(records, records[1:])
+                if a["line"] and b["line"]
+            ),
+            default=None,
+        ),
         analysis_size=[640, 360],
         statuses=Counter(r["status"] for r in records),
-        full_width=Counter(r["full_width_status"] for r in records),
         vessel_frames=sum(r["vessel_regions"] > 0 for r in records),
         ignored_buoy_hits=sum(r["ignored_buoy_hits"] for r in records),
         buoy_hits=sum(len(r["buoys"]) for r in records),
@@ -356,7 +411,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
     parser.add_argument("--model", type=Path, default=Path("out/upernet-convnext-tiny"))
-    parser.add_argument("--out", type=Path, default=Path("out/visual-trial"))
+    parser.add_argument("--out", type=Path, default=Path("out/visual-trial-auto"))
     parser.add_argument("--reuse", action="store_true")
     args = parser.parse_args()
     cache = args.out / "detection"

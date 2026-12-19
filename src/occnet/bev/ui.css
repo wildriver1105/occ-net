@@ -998,3 +998,22 @@ form > .bar:last-child {
   padding: 0;
   margin: 8px 0 0;
 }
+.routeSelection,
+#mountView {
+  padding: 10px 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.routeSelection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--blue);
+}
+#mountView {
+  padding-bottom: 0;
+}
+#railKey {
+  color: var(--blue);
+}

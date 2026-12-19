@@ -196,7 +196,7 @@ class View:
         ne = self.local.ne(xyz)
         return self.project(np.array([[*ne, -height]]))[0]
 
-    def plan(self, route_xyz):
+    def plan(self, route_xyz, *, ahead_m=None, reference_ne=None):
         """Distance to the finite polyline and the visible parts of its legs."""
         if np.max(np.linalg.norm(route_xyz - self.local.origin, axis=1)) > 100000:
             raise Unavailable("outside_local_chart")
@@ -205,16 +205,28 @@ class View:
         vec = np.diff(ne, axis=0)
         lengths = np.linalg.norm(vec, axis=1)
         along = vec / lengths[:, None]
-        foot = np.clip(-(origins * along).sum(axis=1), 0, lengths)
-        nearest = origins + foot[:, None] * along
+        relative = origins if reference_ne is None else origins - reference_ne
+        foot = np.clip(-(relative * along).sum(axis=1), 0, lengths)
+        nearest = relative + foot[:, None] * along
         distance = np.linalg.norm(nearest, axis=1)
         leg = int(distance.argmin())
         # Signed perpendicular displacement from the nearest leg's extended line.
-        xte = along[leg, 1] * origins[leg, 0] - along[leg, 0] * origins[leg, 1]
+        xte = along[leg, 1] * relative[leg, 0] - along[leg, 0] * relative[leg, 1]
         paths = []
         extent = self.limit + np.linalg.norm(self.eye[:2])
+        if reference_ne is not None:
+            extent += np.linalg.norm(reference_ne)
+        # Clip by ordered along-route distance, including bends. A camera
+        # looking back at the travelled leg must not win view selection.
+        chain = np.r_[0.0, np.cumsum(lengths)]
+        progress = chain[leg] + foot[leg]
         for i in np.where(distance <= extent)[0]:
             start, end = max(0, foot[i] - extent), min(lengths[i], foot[i] + extent)
+            if ahead_m is not None:
+                start = max(start, progress - chain[i])
+                end = min(end, progress + ahead_m - chain[i])
+                if end <= start:
+                    continue
             samples = np.linspace(start, end, int(np.ceil((end - start) / 0.5)) + 1)
             path = origins[i] + samples[:, None] * along[i]
             pixels = self.project(np.column_stack((path, np.zeros(len(path)))))

@@ -12,6 +12,8 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .foreground import RailTracker
+from .route_view import CameraChoice, plan_mask, overlay
 from .reef import Reef
 from .reef_trial import Trials
 from .zero import Departure, Reference
@@ -32,7 +34,7 @@ def jpeg(image):
     return base64.b64encode(data).decode()
 
 
-def level(image, view, heading, pitch):
+def level_maps(view, heading, pitch):
     """Warp a preview into a roll-free virtual camera. Never detect on the warp."""
     cam = view.cam
     target = rotation(heading, pitch, 0)[:, [1, 2, 0]]
@@ -44,8 +46,7 @@ def level(image, view, heading, pitch):
         if cam.model == FISHEYE
         else cv2.initUndistortRectifyMap
     )
-    maps = init(cam.K, cam.dist, rotate, cam.scaled(*size).K, size, cv2.CV_32FC1)
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR)
+    return init(cam.K, cam.dist, rotate, cam.scaled(*size).K, size, cv2.CV_32FC1)
 
 
 def vessel_frame(pose, vessel):
@@ -66,12 +67,16 @@ class Engine:
         landmarks=None,
         ledger=None,
         demo=False,
+        scene=None,
     ):
         self.profile = profile
         self.settings = {n: profile.settings(n) for n in profile.cameras}
         self.models = {}
         self.detector = detector
         self.route = route
+        self.scene = scene
+        self.rails = {n: RailTracker() for n in profile.cameras}
+        self.choices = {k: CameraChoice() for k in ("raw", "level")}
         self.limits = Limits()
         self.last = {}
         self.motion = Motion()
@@ -86,6 +91,7 @@ class Engine:
         return {name: ref.finish() for name, ref in self.references.items()}
 
     def missing(self, name):
+        self.rails[name] = RailTracker()
         self.motion.previous.pop(name, None)
         self.departure[name] = Departure()
         if name in self.references:
@@ -118,6 +124,8 @@ class Engine:
             )
             for name in self.settings:
                 self.missing(name)
+            for choice in self.choices.values():
+                choice.select({})
             return dict(state, status=str(exc))
         center = vessel_frame(pose, vessel)
         origin = Local(*center)
@@ -181,10 +189,28 @@ class Engine:
                 if frame.hits is not None
                 else self.detector.predict(frame.image)
             )
-            positioned = project_contacts(view, hits, self.limits)
             image = frame.image.copy()
+            hidden = None
+            detected = len(hits)
+            if self.scene is not None and frame.hits is None:
+                h, w = image.shape[:2]
+                maps = cv2.resize(self.scene.predict(image), (640, 360))
+                own, hidden = self.rails[name].update(maps, frame.time, image)
+
+                def onboard(hit):
+                    x, y = int(hit.u * 640 / w), int(hit.v * 360 / h)
+                    return 0 <= x < 640 and 0 <= y < 360 and own[y, x]
+
+                hits = [hit for hit in hits if not onboard(hit)]
+                item["ignored_buoy_hits"] = detected - len(hits)
+                hidden |= (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48)
+            positioned = project_contacts(view, hits, self.limits)
+            ref = view.local.ne(ecef(vessel_frame(at, vessel)))
+            mask, plan = plan_mask(view, self.route, ref, hidden)
+            item["plan"] = plan
             for hit in positioned:
                 uv = round(hit["u"]), round(hit["v"])
+                cv2.circle(mask, uv, max(6, image.shape[1] // 80), 0, -1)
                 cv2.circle(
                     image,
                     uv,
@@ -207,6 +233,10 @@ class Engine:
             thumb = cv2.resize(
                 image, (640, round(640 * image.shape[0] / image.shape[1]))
             )
+            warp = level_maps(view, yaw, cfg.pitch_deg)
+            leveled = cv2.remap(image, *warp, cv2.INTER_LINEAR)
+            plan["raw"] = overlay(thumb, cv2.resize(mask, thumb.shape[1::-1]))
+            plan["level"] = overlay(leveled, cv2.remap(mask, *warp, cv2.INTER_LINEAR))
             item.update(
                 status="ok",
                 pose=asdict(at),
@@ -218,10 +248,16 @@ class Engine:
                 lens="calibrated" if cfg.intrinsics else "estimated",
                 hfov_deg=view.cam.hfov_deg,
                 contacts=positioned,
-                detected=len(hits),
+                detected=detected,
                 raw=jpeg(thumb),
-                level=jpeg(level(image, view, yaw, cfg.pitch_deg)),
+                level=jpeg(leveled),
             )
+        state["route_camera"] = {
+            k: choice.select(
+                {n: c.get("plan", {}).get(k, 0) for n, c in state["cameras"].items()}
+            )
+            for k, choice in self.choices.items()
+        }
         state["cells"] = list(cells.values())
         if cells:
             state["areas"] = [

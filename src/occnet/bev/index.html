@@ -93,11 +93,16 @@
               ><span class="push"></span
               ><button id="level" aria-pressed="true">수평 보정 켬</button>
             </div>
+            <div class="routeSelection">
+              <button id="autoView" aria-pressed="true">항로 자동 선택</button>
+              <span id="planView">위치·자세 대기</span>
+            </div>
             <div class="video">
               <img id="image" alt="선택한 카메라 화면" hidden /><span id="empty"
                 >영상 대기 중</span
               >
             </div>
+            <div id="mountView"></div>
             <div class="readouts">
               <div>수면 위 높이<b id="height">—</b></div>
               <div>광축 방위<b id="yaw">—</b></div>
@@ -189,6 +194,9 @@
       <div class="bar">
         <h2 id="trialTitle">AI 항로 테스트</h2>
         <span class="push"></span>
+        <button id="trialSwitch" aria-pressed="false" hidden>
+          카메라 전환 시연
+        </button>
         <button id="trialCompare" aria-pressed="true">AI 표시 켬</button>
         <button id="trialClose">닫기</button>
       </div>
@@ -200,15 +208,16 @@
         playsinline
         aria-label="시애틀행 페리에서 촬영한 항해 영상"
       ></video>
-      <div class="bar trialSummary">
-        <b>통로 후보</b><b>선박 추정</b> <span class="push"></span
-        ><span id="trialCounts"></span>
-      </div>
-      <p>
-        난간과 화면 가장자리를 수동으로 제외했습니다. GPS·자세 정보가 없어
-        영상에서 보이는 수면만 분석했습니다. 실제 항해에 사용할 수 없습니다.
+      <p id="choiceNote" hidden>
+        합성 시험 · 파란 계획선이 선수에서 우현 카메라로 이동합니다. 민트색
+        테두리가 자동 선택된 화면입니다.
       </p>
-      <p>
+      <div id="trialSummary" class="bar trialSummary">
+        <b>수면 후보</b><b>장애물 추정</b><b id="railKey" hidden>선체 추정</b>
+        <span class="push"></span><span id="trialCounts"></span>
+      </div>
+      <p id="trialNote"></p>
+      <p id="trialCredit">
         시애틀행 페리 촬영 영상 · Sikander Iqbal ·
         <a
           href="https://commons.wikimedia.org/wiki/File:Ferry_from_Bainbridge_Island_to_Seattle_-_20180805123748.webm"

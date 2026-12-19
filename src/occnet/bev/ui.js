@@ -576,7 +576,32 @@ $("trialStart").onclick = () =>
   recordReef(state.sailing?.phase === "changing" ? "finish" : "start");
 $("trialCancel").onclick = () => recordReef("cancel");
 function camera() {
-  let cam = state.cameras?.[$("camera").value];
+  const mode = leveled ? "level" : "raw";
+  const recommended = state.route_camera?.[mode];
+  const automatic = $("autoView").getAttribute("aria-pressed") === "true";
+  if (automatic && recommended) $("camera").value = recommended;
+  const name = $("camera").value;
+  const cam = state.cameras?.[name];
+  const plan = cam?.plan;
+  const mount = info?.profile.cameras[name];
+  $("mountView").textContent = mount
+    ? `설치 위치 (m) · 전후 ${fmt(mount.position_frd_m[0])} / 좌우 ${fmt(mount.position_frd_m[1])} · 상대 방위 ${fmt(mount.yaw_deg)}°` +
+      (cam?.ignored_buoy_hits != null
+        ? ` · 선체 제외 ${cam.ignored_buoy_hits}건`
+        : "")
+    : "";
+  $("planView").textContent = !state.pose
+    ? "위치·자세 대기"
+    : !state.route?.length
+      ? "계획 항로 없음"
+      : plan?.status === "outside_local_chart"
+        ? "해도 범위 밖"
+        : plan?.[mode] > 0
+          ? `파란 선 · 계획 항로 ${plan.leg}구간` +
+            (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
+          : recommended
+            ? `현재 시야 밖 · ${recommended} 권장`
+            : "항로를 표시할 화면 없음";
   advice(cam);
   const ok = cam?.status === "ok";
   $("image").hidden = !ok;
@@ -723,7 +748,23 @@ function render(s) {
 }
 // A recorded camera-only comparison must never inherit the dashboard pose.
 const trialPlayer = $("trialPlayer");
-function playTrial(marked, time, resume) {
+function playTrial(marked, time, resume, choice = false) {
+  $("trialSwitch").setAttribute("aria-pressed", choice);
+  $("trialSwitch").textContent = choice ? "페리 영상 보기" : "카메라 전환 시연";
+  $("choiceNote").hidden = !choice;
+  for (const key of [
+    "trialCompare",
+    "trialSummary",
+    "trialNote",
+    "trialCredit",
+  ])
+    $(key).hidden = choice;
+  trialPlayer.setAttribute(
+    "aria-label",
+    choice
+      ? "카메라 자동 선택 합성 시험"
+      : "시애틀행 페리에서 촬영한 항해 영상",
+  );
   $("trialCompare").setAttribute("aria-pressed", marked);
   $("trialCompare").textContent = marked ? "AI 표시 켬" : "AI 표시 끔";
   trialPlayer.onloadedmetadata = () => {
@@ -731,8 +772,19 @@ function playTrial(marked, time, resume) {
     trialPlayer.currentTime = time;
     if (resume) trialPlayer.play().catch(() => {});
   };
-  trialPlayer.src = marked ? "/trial/review.mp4" : "/trial/source.mp4";
+  trialPlayer.src = choice
+    ? "/trial/camera-choice.mp4"
+    : marked
+      ? "/trial/review.mp4"
+      : "/trial/source.mp4";
 }
+$("trialSwitch").onclick = () =>
+  playTrial(
+    true,
+    0,
+    true,
+    $("trialSwitch").getAttribute("aria-pressed") !== "true",
+  );
 $("trialCompare").onclick = () =>
   playTrial(
     $("trialCompare").getAttribute("aria-pressed") !== "true",
@@ -755,9 +807,17 @@ function config(data) {
   info = data;
   $("openTrial").hidden = !data.trial;
   if (data.trial) {
-    const { frames, candidates, vessels } = data.trial;
+    const { frames, candidates, detours, ignored, foreground } = data.trial;
+    $("trialSwitch").hidden = !data.trial.choice;
+    const auto = foreground === "semantic_temporal";
+    $("railKey").hidden = !auto;
+    $("trialNote").textContent =
+      (auto
+        ? `난간 등 선체로 추정한 부표 검출 ${ignored.toLocaleString("ko-KR")}건을 제외했습니다. `
+        : "난간과 화면 가장자리를 수동으로 제외한 이전 시험입니다. ") +
+      "측면 영상에 동기화된 GPS·자세·계획 항로가 없어 수면 후보만 표시합니다. 실제 항해에 사용할 수 없습니다.";
     $("trialCounts").textContent =
-      `총 ${frames}프레임 · 후보 ${candidates} · 보류 ${frames - candidates} · 선박 감지 ${vessels}`;
+      `총 ${frames}프레임 · 후보 ${candidates}${auto ? " (우회 " + detours + ")" : ""} · 보류 ${frames - candidates}`;
   }
   $("trialError").textContent = "";
   $("reefNow").value = "";
@@ -792,7 +852,17 @@ $("pause").onclick = () => {
   $("pause").textContent = paused ? "표시 재개" : "표시 일시정지";
   render(state);
 };
-$("camera").onchange = camera;
+$("camera").onchange = () => {
+  $("autoView").setAttribute("aria-pressed", "false");
+  camera();
+};
+$("autoView").onclick = () => {
+  $("autoView").setAttribute(
+    "aria-pressed",
+    $("autoView").getAttribute("aria-pressed") !== "true",
+  );
+  camera();
+};
 $("level").onclick = () => {
   leveled = !leveled;
   $("level").textContent = "수평 보정 " + (leveled ? "켬" : "끔");
