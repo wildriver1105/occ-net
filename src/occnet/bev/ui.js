@@ -721,8 +721,44 @@ function render(s) {
   packets();
   if (editing && $("dialog").open && $("heel").checked) drawRig();
 }
+// A recorded camera-only comparison must never inherit the dashboard pose.
+const trialPlayer = $("trialPlayer");
+function playTrial(marked, time, resume) {
+  $("trialCompare").setAttribute("aria-pressed", marked);
+  $("trialCompare").textContent = marked ? "AI 표시 켬" : "AI 표시 끔";
+  trialPlayer.onloadedmetadata = () => {
+    if (!$("routeTrial").open) return;
+    trialPlayer.currentTime = time;
+    if (resume) trialPlayer.play().catch(() => {});
+  };
+  trialPlayer.src = marked ? "/trial/review.mp4" : "/trial/source.mp4";
+}
+$("trialCompare").onclick = () =>
+  playTrial(
+    $("trialCompare").getAttribute("aria-pressed") !== "true",
+    trialPlayer.currentTime,
+    !trialPlayer.paused,
+  );
+$("openTrial").onclick = () => {
+  $("routeTrial").showModal();
+  playTrial(true, 0, true);
+};
+$("trialClose").onclick = () => $("routeTrial").close();
+$("routeTrial").onclose = () => {
+  trialPlayer.pause();
+  trialPlayer.removeAttribute("src");
+  trialPlayer.load();
+  if (location.hash === "#route-test")
+    window.history.replaceState(null, "", location.pathname);
+};
 function config(data) {
   info = data;
+  $("openTrial").hidden = !data.trial;
+  if (data.trial) {
+    const { frames, candidates, vessels } = data.trial;
+    $("trialCounts").textContent =
+      `총 ${frames}프레임 · 후보 ${candidates} · 보류 ${frames - candidates} · 선박 감지 ${vessels}`;
+  }
   $("trialError").textContent = "";
   $("reefNow").value = "";
   $("vessel").textContent = info.profile.vessel.name;
@@ -1372,6 +1408,7 @@ fetch("/info")
   .then((r) => r.json())
   .then((data) => {
     config(data);
+    if (data.trial && location.hash === "#route-test") $("openTrial").click();
     poll();
   })
   .catch(() => render({ status: "offline" }));

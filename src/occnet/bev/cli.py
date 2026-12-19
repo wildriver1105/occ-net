@@ -27,6 +27,9 @@ def dashboard(
         None, help="First exposure timestamp in sensor log time"
     ),
     route: Path | None = typer.Option(None, exists=True, dir_okay=False),
+    visual_trial: Path | None = typer.Option(
+        None, exists=True, file_okay=False, help="Offline visual route trial directory"
+    ),
     landmarks: Path | None = typer.Option(
         None,
         exists=True,
@@ -70,6 +73,8 @@ def dashboard(
         if voyage_id is not None and (not voyage_id.strip() or videos):
             raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
+        if visual_trial:
+            app.load_trial(visual_trial)
         if trim_host:
             app.trim_endpoint = gateway(trim_host, trim_port)
         with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:

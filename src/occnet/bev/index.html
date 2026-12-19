@@ -49,6 +49,7 @@
         <h1>주변 관측</h1>
         <div id="status" role="status"></div>
         <span class="push"></span><span id="clock"></span>
+        <button id="openTrial" hidden>AI 항로 테스트</button>
         <button id="pause">표시 일시정지</button>
       </div>
       <div id="notice" role="status" hidden></div>
@@ -184,6 +185,47 @@
         전송하지 않습니다.
       </footer>
     </main>
+    <dialog id="routeTrial" aria-labelledby="trialTitle">
+      <div class="bar">
+        <h2 id="trialTitle">AI 항로 테스트</h2>
+        <span class="push"></span>
+        <button id="trialCompare" aria-pressed="true">AI 표시 켬</button>
+        <button id="trialClose">닫기</button>
+      </div>
+      <video
+        id="trialPlayer"
+        controls
+        muted
+        loop
+        playsinline
+        aria-label="시애틀행 페리에서 촬영한 항해 영상"
+      ></video>
+      <div class="bar trialSummary">
+        <b>통로 후보</b><b>선박 추정</b> <span class="push"></span
+        ><span id="trialCounts"></span>
+      </div>
+      <p>
+        난간과 화면 가장자리를 수동으로 제외했습니다. GPS·자세 정보가 없어
+        영상에서 보이는 수면만 분석했습니다. 실제 항해에 사용할 수 없습니다.
+      </p>
+      <p>
+        시애틀행 페리 촬영 영상 · Sikander Iqbal ·
+        <a
+          href="https://commons.wikimedia.org/wiki/File:Ferry_from_Bainbridge_Island_to_Seattle_-_20180805123748.webm"
+          target="_blank"
+          rel="noopener"
+          >원본</a
+        >
+        ·
+        <a
+          href="https://creativecommons.org/licenses/by-sa/4.0/"
+          target="_blank"
+          rel="noopener"
+          >CC BY-SA 4.0</a
+        >
+        · 축소, 무음 변환 및 AI 분석 표시
+      </p>
+    </dialog>
     <dialog id="dialog" aria-labelledby="title">
       <form id="form">
         <div class="bar">

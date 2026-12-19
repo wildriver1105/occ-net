@@ -98,6 +98,8 @@ class Dashboard:
         self.trim_endpoint = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
+        self.trial = None
+        self.clips = {}
         self.stop = threading.Event()
         self.worker = None
         self.mode = "stop"
@@ -110,6 +112,20 @@ class Dashboard:
     def set_state(self, data):
         self.last = (time.monotonic(), encode(dict(data, mode=self.mode)))
 
+    def load_trial(self, folder):
+        """Only serve the explicitly enabled comparison pair, never user paths."""
+        report = json.loads((folder / "report.json").read_text())
+        self.trial = dict(
+            frames=int(report["frames"]),
+            candidates=int(report["statuses"].get("candidate", 0)),
+            vessels=int(report["vessel_frames"]),
+        )
+        for name in ("review.mp4", "source.mp4"):
+            path = folder / name
+            if not path.is_file():
+                raise ValueError(f"Missing {name}")
+            self.clips["/trial/" + name] = path
+
     def info(self):
         with self.lock:
             return dict(
@@ -117,6 +133,7 @@ class Dashboard:
                 rays=self.rays,
                 mode=self.mode,
                 replay=bool(self.videos),
+                trial=self.trial,
                 videoNames=list(self.videos),
                 landmarks=bool(self.landmarks),
                 host=self.host,
@@ -416,6 +433,8 @@ def handler(app):
         def do_GET(self):
             if not self.valid():
                 return self.send_error(403)
+            if self.path in app.clips:
+                return self.clip(app.clips[self.path])
             if self.path == "/state":
                 return self.respond(app.snapshot())
             if self.path == "/info":
@@ -429,6 +448,40 @@ def handler(app):
                 return self.send_error(404)
             name, mime = files[self.path]
             self.respond(Path(__file__).with_name(name).read_bytes(), mime)
+
+        def clip(self, path):
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            partial = self.headers.get("Range")
+            if partial:
+                try:
+                    unit, bounds = partial.split("=")
+                    left, right = bounds.split("-")
+                    start = int(left) if left else max(0, size - int(right))
+                    if left and right:
+                        end = min(end, int(right))
+                    if unit != "bytes" or not 0 <= start <= end:
+                        raise ValueError
+                except ValueError:
+                    return self.send_error(416)
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Length", str(end - start + 1))
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with path.open("rb") as f:
+                f.seek(start)
+                try:
+                    while f.tell() <= end:
+                        chunk = f.read(min(65536, end + 1 - f.tell()))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
         def do_POST(self):
             if (

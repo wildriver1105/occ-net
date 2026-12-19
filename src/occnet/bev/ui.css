@@ -956,3 +956,45 @@ form > .bar:last-child {
     max-height: 31dvh;
   }
 }
+
+#openTrial,
+#routeTrial a,
+.trialSummary b:first-child {
+  color: var(--mint);
+}
+#routeTrial {
+  width: min(1120px, 96vw, 121dvh);
+  padding-bottom: 12px;
+}
+#routeTrial .bar {
+  padding: 12px 0;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#trialPlayer {
+  width: 100%;
+  display: block;
+  aspect-ratio: 16/9;
+  background: var(--bg);
+  border-radius: 9px;
+}
+.trialSummary {
+  font-size: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.trialSummary b + b {
+  color: var(--amber);
+}
+.trialSummary b::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#routeTrial p {
+  padding: 0;
+  margin: 8px 0 0;
+}
