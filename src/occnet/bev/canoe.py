@@ -12,6 +12,7 @@ from .detour import straight_strip
 from .maneuver import KNOT, Limits, MotionInput, unit
 from .foreground import RailTracker
 from .surface import SurfaceTracker, GRID
+from .sailing import Polar
 
 
 @dataclass(frozen=True)
@@ -181,8 +182,28 @@ class Scenario:
         )
 
 
+# Synthetic small-craft polar for counterfactual sailing over the same footage.
+# Never assigned to the live vessel profile.
+TEST_POLAR = Polar(
+    tws_kn=[3, 6, 10, 15],
+    twa_deg=[40, 50, 60, 80, 100, 120, 140, 155, 170, 180],
+    boat_kn=[
+        [0.5, 0.67, 0.76, 0.86, 0.9, 0.85, 0.74, 0.67, 0.53, 0.4],
+        [1.05, 1.32, 1.49, 1.68, 1.75, 1.72, 1.57, 1.38, 1.1, 0.83],
+        [1.4, 1.75, 2.1, 2.3, 2.5, 2.46, 2.3, 2.1, 1.72, 1.33],
+        [1.67, 2.1, 2.5, 2.8, 3.1, 3.2, 3.0, 2.75, 2.3, 1.92],
+    ],
+    tack_s=4.0,
+    gybe_s=2.0,
+    response_s=4.0,
+    coast_s=18.0,
+)
+
+
 class Calculation:
-    def __init__(self, first, destination, scenario=Scenario()):
+    def __init__(self, first, destination, scenario=Scenario(), polar=None):
+        self.polar = polar
+        self.sail_track = WaterTrack()
         self.scenario = scenario
         self.first = first
         self.destination = destination
@@ -228,12 +249,17 @@ class Calculation:
             info["motion"] = dict(
                 **asdict(motion), sog_kn=float(np.linalg.norm(reading.ground_ne) / KNOT)
             )
+        if self.polar is not None:
+            info["sail"] = dict(method=info["status"], pixels=[])
         if route is not None:
             uv = view.project(np.array([[*target, 0.0]]))[0]
             if np.isfinite(uv).all():
                 info["aim"] = uv.tolist()
             if surface.get("visibility", "ok") != "ok":
                 self.track = WaterTrack()
+                self.sail_track = WaterTrack()
+                if self.polar is not None:
+                    info["sail"]["method"] = "visibility"
                 info["method"] = "visibility"
                 path = None
             else:
@@ -250,6 +276,29 @@ class Calculation:
                     motion=motion,
                 )
                 info["method"] = self.track.method
+                if self.polar is not None:
+                    sail = self.sail_track.update(
+                        info["t_s"],
+                        view,
+                        np.zeros(2),
+                        route[1],
+                        labels != WATER,
+                        1.2,
+                        2.0,
+                        objects=surface.get("objects", ()),
+                        heading=reading.pose.heading,
+                        motion=motion,
+                        polar=self.polar,
+                    )
+                    info["sail"]["method"] = self.sail_track.method
+                    if sail:
+                        info["sail"].update(
+                            {
+                                k: v.tolist() if isinstance(v, np.ndarray) else v
+                                for k, v in sail.items()
+                                if k != "ne"
+                            }
+                        )
             if path:
                 info.update(
                     pixels=path["pixels"].tolist(),

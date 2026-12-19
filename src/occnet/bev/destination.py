@@ -9,6 +9,7 @@ from scipy.ndimage import gaussian_filter1d
 from ..route.navigation import ecef
 from .detour import choose
 from .maneuver import plan
+from .sailing import plan_sail
 
 MAX_DISTANCE = 20000.0
 ARRIVAL = 3.0
@@ -241,6 +242,7 @@ class WaterTrack:
         objects=(),
         heading=None,
         motion=None,
+        polar=None,
     ):
         if (
             self.time is None
@@ -248,7 +250,24 @@ class WaterTrack:
             or not np.array_equal(target, self.target)
         ):
             self.previous = None
-        if motion is not None:
+        if polar is not None:
+            if motion is None or heading is None:
+                path, self.method = None, "missing_motion"
+            else:
+                path, self.method = plan_sail(
+                    view,
+                    ref,
+                    target,
+                    hidden,
+                    beam,
+                    length,
+                    self.previous,
+                    objects,
+                    heading,
+                    motion,
+                    polar,
+                )
+        elif motion is not None:
             path, self.method = plan(
                 view,
                 ref,
