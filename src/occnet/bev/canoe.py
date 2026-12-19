@@ -1,6 +1,6 @@
 """Shared synchronized CANOE input and per-exposure water-path calculation."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -9,6 +9,7 @@ from ..route.navigation import Pose, ecef
 from ..route.projection import View, Settings
 from .destination import direct, WaterTrack
 from .detour import straight_strip
+from .maneuver import KNOT, Limits, MotionInput, unit
 from .foreground import RailTracker
 from .surface import SurfaceTracker, GRID
 
@@ -20,6 +21,8 @@ class Reading:
     view: View
     ne: np.ndarray
     occlusion: np.ndarray | None = None
+    ground_ne: np.ndarray | None = None
+    yaw_dps: float = 0.0
 
     @property
     def position(self):
@@ -78,6 +81,11 @@ def samples(folder):
     ned[:, :, 1:] *= -1
     angles = Rotation.from_matrix(ned).as_euler("ZYX", degrees=True)
     heading = np.degrees(np.arctan2(forward[:, 0], forward[:, 1])) % 360
+    # FLU angular rates -> FRD -> Euler heading rate at exposure time.
+    pitch, roll = np.radians(angles[:, 1:]).T
+    yaw_rate = -(hull[:, 11] * np.sin(roll) + hull[:, 12] * np.cos(roll)) / np.cos(
+        pitch
+    )
     lens = CameraModel(
         "left", 2048, 1152, np.loadtxt(folder / "P_cam.txt")[:3, :3], np.zeros(5)
     )
@@ -91,7 +99,17 @@ def samples(folder):
         v.basis = basis[i, [1, 0, 2]].copy()
         v.basis[2] *= -1
         v.eye = np.r_[cam[i, [2, 1]] - hull[i, [2, 1]], water - cam[i, 3]]
-        readings.append(Reading(int(cam[i, 0]), pose, v, hull[i, [2, 1]], occlusion))
+        readings.append(
+            Reading(
+                int(cam[i, 0]),
+                pose,
+                v,
+                hull[i, [2, 1]],
+                occlusion,
+                hull[i, [8, 7]],
+                float(np.degrees(yaw_rate[i])),
+            )
+        )
     return readings
 
 
@@ -131,8 +149,41 @@ def canoe_occlusion():
     return mask.astype(bool)
 
 
+@dataclass(frozen=True)
+class Scenario:
+    # Illustrative small powerboat. No wind, current or turning trials in the log.
+    limits: Limits = Limits(
+        radius_m=4.0,
+        yaw_dps=12.0,
+        yaw_accel_dps2=6.0,
+        lateral_mps2=0.22,
+        delay_s=0.5,
+        windage=0.015,
+    )
+    wind_kn: float = 6.0
+    wind_from_deg: float = 270.0
+    current_kn: float = 0.15
+    current_to_deg: float = 135.0
+
+    def at(self, reading):
+        current = self.current_kn * KNOT * unit(np.radians(self.current_to_deg))
+        # Remove set before estimating forward speed. Apply set only once.
+        forward = (reading.ground_ne - current) @ unit(np.radians(reading.pose.heading))
+        return MotionInput(
+            self.limits,
+            max(0.0, float(forward)),
+            reading.yaw_dps,
+            self.wind_kn,
+            self.wind_from_deg,
+            self.current_kn,
+            self.current_to_deg,
+            "scenario",
+        )
+
+
 class Calculation:
-    def __init__(self, first, destination):
+    def __init__(self, first, destination, scenario=Scenario()):
+        self.scenario = scenario
         self.first = first
         self.destination = destination
         self.tracker = RailTracker()
@@ -171,6 +222,12 @@ class Calculation:
             detour=False,
             method=info["status"],
         )
+        motion = None
+        if reading.ground_ne is not None and self.scenario is not None:
+            motion = self.scenario.at(reading)
+            info["motion"] = dict(
+                **asdict(motion), sog_kn=float(np.linalg.norm(reading.ground_ne) / KNOT)
+            )
         if route is not None:
             uv = view.project(np.array([[*target, 0.0]]))[0]
             if np.isfinite(uv).all():
@@ -190,6 +247,7 @@ class Calculation:
                     2.0,
                     objects=surface.get("objects", ()),
                     heading=reading.pose.heading,
+                    motion=motion,
                 )
                 info["method"] = self.track.method
             if path:
@@ -201,6 +259,7 @@ class Calculation:
                     offset_m=path["offset_m"],
                     detour=path["detour"],
                     side=path.get("side"),
+                    maneuver=path.get("maneuver"),
                 )
             straight_conflicts(view, target, labels)
         info["conflicts"] = np.bincount(

@@ -8,6 +8,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from ..route.navigation import ecef
 from .detour import choose
+from .maneuver import plan
 
 MAX_DISTANCE = 20000.0
 ARRIVAL = 3.0
@@ -228,7 +229,18 @@ class WaterTrack:
         self.method = "idle"
 
     def update(
-        self, t, view, ref, target, hidden, beam, length, *, objects=(), heading=None
+        self,
+        t,
+        view,
+        ref,
+        target,
+        hidden,
+        beam,
+        length,
+        *,
+        objects=(),
+        heading=None,
+        motion=None,
     ):
         if (
             self.time is None
@@ -236,24 +248,38 @@ class WaterTrack:
             or not np.array_equal(target, self.target)
         ):
             self.previous = None
-        path = water_path(view, ref, target, hidden, beam, length, self.previous)
-        path, self.method = choose(
-            view,
-            ref,
-            target,
-            hidden,
-            beam,
-            length,
-            self.previous,
-            path,
-            objects,
-            heading,
-        )
-        # A constraint from the last path can also hide a valid new grid branch.
-        if self.method == "no_clearance" and self.previous is not None:
-            path = water_path(view, ref, target, hidden, beam, length)
-            if path is not None:
-                self.method = "replan"
+        if motion is not None:
+            path, self.method = plan(
+                view,
+                ref,
+                target,
+                hidden,
+                beam,
+                length,
+                self.previous,
+                objects,
+                heading,
+                motion,
+            )
+        else:
+            path = water_path(view, ref, target, hidden, beam, length, self.previous)
+            path, self.method = choose(
+                view,
+                ref,
+                target,
+                hidden,
+                beam,
+                length,
+                self.previous,
+                path,
+                objects,
+                heading,
+            )
+            # A constraint from the last path can also hide a valid new grid branch.
+            if self.method == "no_clearance" and self.previous is not None:
+                path = water_path(view, ref, target, hidden, beam, length)
+                if path is not None:
+                    self.method = "replan"
         if path is not None and path["detour"]:
             axis = view.local.ne(target) - ref
             lateral = (path["ne"] - ref) @ np.array([-axis[1], axis[0]])
