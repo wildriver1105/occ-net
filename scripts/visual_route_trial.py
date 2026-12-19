@@ -100,6 +100,28 @@ def ribbon(line):
     return np.concatenate([line - delta, (line + delta)[::-1]]).astype(np.int32)
 
 
+def smooth_display(line, safe, previous):
+    # Fit in analysis space before rasterisation. Test the replacement
+    # footprint, including the tapered edges, against this frame's mask.
+    x = np.polynomial.Polynomial.fit(T, line[:, 0], 2)(T)
+    y = np.linspace(line[0, 1], line[-1, 1], len(T))
+    spine = np.column_stack([x, y])
+    if previous is not None:
+        delta = spine - previous
+        spine = previous + delta * (2 / max(2.0, np.abs(delta).max()))
+    width = np.column_stack([10.0 - 6 * T, np.zeros_like(T)])
+    poly = np.concatenate([spine - width, (spine + width)[::-1]])
+    mask = cv2.fillPoly(
+        np.zeros(safe.shape, np.uint8),
+        [np.rint(poly * 256).astype(np.int32)],
+        1,
+        shift=8,
+    )
+    if (mask & ~safe).any():
+        return None
+    return spine, poly
+
+
 def fits(line, safe):
     poly = ribbon(line)
     if (poly < 0).any() or (poly >= safe.shape[::-1]).any():
@@ -112,11 +134,13 @@ class Corridor:
     def __init__(self):
         self.history = deque(maxlen=7)
         self.last = None
+        self.spine = None
         self.time = None
 
     def clear(self, status):
         self.history.clear()
         self.last = None
+        self.spine = None
         return dict(status=status, polygon=[], line=[], detour=False)
 
     def search(self, free, blocked, occluded, timestamp):
@@ -175,11 +199,16 @@ class Corridor:
         # Smoothing can cut a corner or retain a newly obstructed pixel.
         if not fits(line, safe):
             return self.clear("obstacle" if not direct else "insufficient_water")
+        display = smooth_display(line, safe, self.spine)
+        if display is None:
+            return self.clear("insufficient_water")
+        spine, poly = display
+        self.spine = spine
         self.last = line
         return dict(
             status="candidate",
-            polygon=ribbon(line).tolist(),
-            line=line.tolist(),
+            polygon=poly.tolist(),
+            line=spine.tolist(),
             detour=not direct,
             offset_px=int(np.max(np.abs(line[:, 0] - mid))),
         )
@@ -241,7 +270,7 @@ def font(size, weight=4):
 
 def draw(frame, record, contours, own):
     amber = (64, 180, 255)
-    mint = (205, 246, 78)
+    magenta = (174, 69, 255)
     layer = frame.copy()
     mask = cv2.resize(
         own.astype(np.uint8), (1280, 720), interpolation=cv2.INTER_NEAREST
@@ -262,14 +291,33 @@ def draw(frame, record, contours, own):
         cv2.drawContours(layer, [shape], -1, amber, -1)
         cv2.drawContours(frame, [shape], -1, amber, 3, cv2.LINE_AA)
     if record["polygon"]:
-        pts = np.array(record["polygon"], np.int32) * 2
-        cv2.fillPoly(layer, [pts], mint)
-        cv2.polylines(frame, [pts], True, mint, 2, cv2.LINE_AA)
-        spine = np.array(record["line"], np.int32) * 2
-        for i in range(0, len(spine) - 1, 6):
-            cv2.polylines(
-                frame, [spine[i : i + 4]], False, (250, 255, 255), 3, cv2.LINE_AA
-            )
+        # Antialias at 4x output size inside a local bounding box.
+        poly = np.array(record["polygon"]) * 2
+        spine = np.array(record["line"]) * 2
+        x, y, w, h = cv2.boundingRect(poly.astype(np.float32))
+        x, y = max(0, x - 7), max(0, y - 7)
+        crop = frame[y : y + h + 14, x : x + w + 14]
+        hi = cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+
+        def fixed(points):
+            return np.rint((points - [x, y]) * 4 * 16).astype(np.int32)
+
+        fill = hi.copy()
+        cv2.fillPoly(fill, [fixed(poly)], magenta, cv2.LINE_AA, shift=4)
+        cv2.addWeighted(fill, 0.29, hi, 0.71, 0, hi)
+        for pts, closed, weight in [(poly, True, 1.7), (spine, False, 3.5)]:
+            for color, extra in [((44, 10, 37), 1.8), (magenta, 0)]:
+                cv2.polylines(
+                    hi,
+                    [fixed(pts)],
+                    closed,
+                    color,
+                    round(4 * (weight + extra)),
+                    cv2.LINE_AA,
+                    shift=4,
+                )
+        crop[:] = cv2.resize(hi, crop.shape[1::-1], interpolation=cv2.INTER_AREA)
+        layer[y : y + crop.shape[0], x : x + crop.shape[1]] = crop
     cv2.addWeighted(layer, 0.26, frame, 0.74, 0, frame)
     image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     pen = ImageDraw.Draw(image, "RGBA")
@@ -283,9 +331,9 @@ def draw(frame, record, contours, own):
         "obstacle": "우회 공간 부족 · 보류",
         "insufficient_water": "수면 근거 부족 · 표시 보류",
     }[status]
-    accent = mint[::-1] if record["polygon"] else amber[::-1]
+    accent = magenta[::-1] if record["polygon"] else amber[::-1]
     pen.rounded_rectangle((25, 24, 346, 80), radius=12, fill=ink)
-    pen.text((45, 52), "OCC NET", font=font(23, 6), anchor="lm", fill=mint[::-1])
+    pen.text((45, 52), "OCC NET", font=font(23, 6), anchor="lm", fill=magenta[::-1])
     pen.text((169, 52), "영상 항로 테스트", font=font(21), anchor="lm", fill="white")
     pen.rounded_rectangle((932, 24, 1255, 80), radius=12, fill=ink)
     pen.ellipse((953, 46, 965, 58), fill=accent)
@@ -293,7 +341,7 @@ def draw(frame, record, contours, own):
     pen.rectangle((0, 626, 1280, 720), fill=ink)
     pen.text(
         (32, 655),
-        "측면 영상    /    파랑  선체 추정     주황  장애물 추정     민트  수면 후보    ·    항해용 아님",
+        "측면 영상    /    파랑  선체 추정     주황  장애물 추정     분홍  수면 후보    ·    항해용 아님",
         font=font(21),
         anchor="lm",
         fill="white",
@@ -384,13 +432,14 @@ def render(video, cache, out):
         sha256=SOURCE_SHA,
         frames=len(records),
         foreground="semantic_temporal",
+        color="magenta",
         view="side",
         navigation_overlay=False,
         detours=sum(r["detour"] for r in records),
         rail_frames=sum(r["own_pixels"] > 0 for r in records),
         max_step_px=max(
             (
-                int(np.abs(np.subtract(a["line"], b["line"])).max())
+                round(float(np.abs(np.subtract(a["line"], b["line"])).max()), 3)
                 for a, b in zip(records, records[1:])
                 if a["line"] and b["line"]
             ),

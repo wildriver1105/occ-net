@@ -23,7 +23,8 @@ from .reef_trial import Trials
 from .stream import live, replay
 from ..farms.mapper import encode, publish
 from ..farms.stream import connected
-from ..route.navigation import read_route, ecef, Unavailable
+from ..route.navigation import read_route, ecef, Unavailable, coordinates, Local
+from .destination import direct
 
 
 def gateway(host, port):
@@ -98,6 +99,7 @@ class Dashboard:
         self.trim_endpoint = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
+        self.destination = None
         self.rail_model = None
         self.trial = None
         self.clips = {}
@@ -121,12 +123,17 @@ class Dashboard:
             candidates=int(report["statuses"].get("candidate", 0)),
             vessels=int(report["vessel_frames"]),
             foreground=report.get("foreground"),
+            color=report.get("color"),
             detours=int(report.get("detours", 0)),
             ignored=int(report.get("ignored_buoy_hits", 0)),
         )
         choice = folder / "camera-choice.mp4"
         self.trial["choice"] = choice.is_file()
         self.clips.clear()
+        destination = folder / "destination.mp4"
+        self.trial["destination"] = destination.is_file()
+        if self.trial["destination"]:
+            self.clips["/trial/destination.mp4"] = destination
         if self.trial["choice"]:
             self.clips["/trial/camera-choice.mp4"] = choice
         for name in ("review.mp4", "source.mp4"):
@@ -225,6 +232,7 @@ class Dashboard:
             if mode in ("live", "sensor"):
                 self.host, self.port = host, port
             self.mode = mode
+            self.destination = None
             self.session = uuid4().hex
             self.actions = SimpleQueue()
             self.stop.clear()
@@ -244,6 +252,31 @@ class Dashboard:
             yield from devices.preview(req.get("index"), req.get("name"))
         finally:
             self.preview_lock.release()
+
+    def set_destination(self, req):
+        """Direct-to is session local and cannot skip a loaded coastal plan."""
+        with self.lock:
+            state = json.loads(self.snapshot())
+            if (
+                self.mode == "stop"
+                or not self.session
+                or req.get("session") != self.session
+            ):
+                raise ValueError("현재 연결을 확인하세요.")
+            if req.get("clear") is True:
+                self.destination = None
+                return
+            if self.route is not None and self.mode != "demo":
+                raise ValueError(
+                    "GPX·CSV 계획 항로가 있는 동안에는 경유지를 건너뛸 수 없습니다."
+                )
+            if not state.get("center"):
+                raise ValueError("유효한 선박 위치가 필요합니다.")
+            goal = coordinates(req)
+            report, _ = direct(Local(*state["center"]), 0, goal)
+            if report["status"] == "out_of_range":
+                raise ValueError("20 km 이내의 목적지를 지정하세요.")
+            self.destination = goal
 
     def reef_action(self, req):
         """Record a crew observation without reconnecting or commanding equipment."""
@@ -375,7 +408,9 @@ class Dashboard:
             action = self.actions.get_nowait()
         except Empty:
             action = None
-        state = engine.process(frames, timeline, t, action=action)
+        state = engine.process(
+            frames, timeline, t, action=action, destination=self.destination
+        )
         if getattr(timeline, "trim_failure", None):
             state["trim_failure"] = timeline.trim_failure
         state["session"] = self.session
@@ -500,7 +535,8 @@ def handler(app):
         def do_POST(self):
             if (
                 not self.valid()
-                or self.path not in ("/control", "/reef", "/devices", "/preview")
+                or self.path
+                not in ("/control", "/reef", "/devices", "/preview", "/destination")
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get_content_type() != "application/json"
             ):
@@ -517,6 +553,9 @@ def handler(app):
                     return self.respond(encode([asdict(d) for d in devices.scan()]))
                 if self.path == "/preview":
                     return self.stream_preview(req)
+                if self.path == "/destination":
+                    app.set_destination(req)
+                    return self.respond(encode(dict(ok=True)))
                 if self.path == "/reef":
                     app.reef_action(req)
                     return self.respond(encode(dict(queued=True)))

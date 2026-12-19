@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id),
   el = (tag) => document.createElement(tag);
 const mint = "#57e0ca",
+  magenta = "#ff45ae",
   amber = "#ffc575",
   blue = "#79bcff",
   rad = Math.PI / 180;
@@ -224,9 +225,24 @@ function chart() {
     c.restore();
   }
   if ($("plan").checked) {
-    c.setLineDash([9, 5]);
-    path(c, state.route.map(xy), blue, 2.5);
+    c.save();
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    const focus = state.cameras?.[$("camera").value]?.plan;
+    const reference = state.route.map(xy);
+    if (state.destination) c.setLineDash([7, 6]);
+    path(c, reference, "#240e20", 5);
+    path(c, reference, magenta, 2.8);
     c.setLineDash([]);
+    const course = focus?.candidate ?? state.route;
+    if (course.length > 1) {
+      const line = course.map(xy);
+      path(c, line, "#ff45ae44", state.vessel.beam_m * scale);
+      if (focus?.candidate) path(c, line, magenta, 3);
+    }
+    if (state.destination && reference.length)
+      circle(c, ...reference.at(-1), 5, magenta, true);
+    c.restore();
   }
   if ($("area").checked)
     for (let polygon of state.areas)
@@ -575,6 +591,41 @@ $("reefNow").onchange = () => {
 $("trialStart").onclick = () =>
   recordReef(state.sailing?.phase === "changing" ? "finish" : "start");
 $("trialCancel").onclick = () => recordReef("cancel");
+$("setGoal").onclick = () => {
+  const form = $("goalForm");
+  form.hidden = !form.hidden;
+  $("setGoal").setAttribute("aria-expanded", !form.hidden);
+  $("goalError").textContent = "";
+  if (!form.hidden && state.destination) {
+    $("goalLat").value = state.destination.latlon[0];
+    $("goalLon").value = state.destination.latlon[1];
+  }
+};
+async function changeGoal(clear) {
+  try {
+    if (paused || !state.session)
+      throw Error("표시를 재개하고 연결을 확인하세요.");
+    await deviceRequest(
+      "/destination",
+      {
+        clear,
+        session: state.session,
+        lat: $("goalLat").value,
+        lon: $("goalLon").value,
+      },
+      new AbortController(),
+    );
+    $("goalForm").hidden = true;
+    $("setGoal").setAttribute("aria-expanded", false);
+  } catch (e) {
+    $("goalError").textContent = e.message;
+  }
+}
+$("goalForm").onsubmit = (e) => {
+  e.preventDefault();
+  changeGoal(false);
+};
+$("clearGoal").onclick = () => changeGoal(true);
 function camera() {
   const mode = leveled ? "level" : "raw";
   const recommended = state.route_camera?.[mode];
@@ -590,18 +641,35 @@ function camera() {
         ? ` · 선체 제외 ${cam.ignored_buoy_hits}건`
         : "")
     : "";
+  const goal = state.destination;
+  $("goalReadout").hidden = !goal;
+  if (goal)
+    $("goalReadout").textContent =
+      goal.status === "tracking"
+        ? `목적지 ${fmt(goal.distance_m, 1)} m · 진방위 ${fmt(goal.bearing_deg, 1)}° · 선수 기준 ${goal.relative_deg < 0 ? "좌현" : "우현"} ${fmt(Math.abs(goal.relative_deg), 1)}° · 선폭 ${fmt(state.vessel.beam_m, 1)} m`
+        : goal.status === "arrived"
+          ? "도착 반경 3 m 이내"
+          : "목적지 계산 범위 밖";
   $("planView").textContent = !state.pose
     ? "위치·자세 대기"
-    : !state.route?.length
-      ? "계획 항로 없음"
-      : plan?.status === "outside_local_chart"
-        ? "해도 범위 밖"
-        : plan?.[mode] > 0
-          ? `파란 선 · 계획 항로 ${plan.leg}구간` +
-            (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
-          : recommended
-            ? `현재 시야 밖 · ${recommended} 권장`
-            : "항로를 표시할 화면 없음";
+    : goal && goal.status !== "tracking"
+      ? "목적지 표시 중지"
+      : !state.route?.length
+        ? "계획 항로 없음"
+        : plan?.status === "outside_local_chart"
+          ? "해도 범위 밖"
+          : plan?.[mode] > 0
+            ? goal
+              ? plan.status === "water"
+                ? `수면 후보 ${fmt(plan.reach_m)} m · 선폭 반영`
+                : "직행 기준선 · 통항 미검증"
+              : `분홍 선 · 계획 항로 ${plan.leg}구간` +
+                (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
+            : recommended
+              ? `현재 시야 밖 · ${recommended} 권장`
+              : plan?.status === "unverified"
+                ? "수면 확인 범위 부족"
+                : "항로를 표시할 화면 없음";
   advice(cam);
   const ok = cam?.status === "ok";
   $("image").hidden = !ok;
@@ -748,22 +816,23 @@ function render(s) {
 }
 // A recorded camera-only comparison must never inherit the dashboard pose.
 const trialPlayer = $("trialPlayer");
-function playTrial(marked, time, resume, choice = false) {
+function playTrial(marked, time, resume, clip = "ferry") {
+  const choice = clip === "choice",
+    goal = clip === "destination";
   $("trialSwitch").setAttribute("aria-pressed", choice);
-  $("trialSwitch").textContent = choice ? "페리 영상 보기" : "카메라 전환 시연";
+  $("trialFerry").setAttribute("aria-pressed", clip === "ferry");
+  $("destinationTrial").setAttribute("aria-pressed", goal);
   $("choiceNote").hidden = !choice;
-  for (const key of [
-    "trialCompare",
-    "trialSummary",
-    "trialNote",
-    "trialCredit",
-  ])
-    $(key).hidden = choice;
+  $("destinationNote").hidden = !goal;
+  for (const id of ["trialCompare", "trialSummary", "trialNote", "trialCredit"])
+    $(id).hidden = choice || goal;
   trialPlayer.setAttribute(
     "aria-label",
-    choice
-      ? "카메라 자동 선택 합성 시험"
-      : "시애틀행 페리에서 촬영한 항해 영상",
+    goal
+      ? "CANOE 목적지 추적 시험"
+      : choice
+        ? "카메라 자동 선택 합성 시험"
+        : "시애틀행 페리에서 촬영한 항해 영상",
   );
   $("trialCompare").setAttribute("aria-pressed", marked);
   $("trialCompare").textContent = marked ? "AI 표시 켬" : "AI 표시 끔";
@@ -772,19 +841,17 @@ function playTrial(marked, time, resume, choice = false) {
     trialPlayer.currentTime = time;
     if (resume) trialPlayer.play().catch(() => {});
   };
-  trialPlayer.src = choice
-    ? "/trial/camera-choice.mp4"
-    : marked
-      ? "/trial/review.mp4"
-      : "/trial/source.mp4";
+  trialPlayer.src = goal
+    ? "/trial/destination.mp4"
+    : choice
+      ? "/trial/camera-choice.mp4"
+      : marked
+        ? "/trial/review.mp4"
+        : "/trial/source.mp4";
 }
-$("trialSwitch").onclick = () =>
-  playTrial(
-    true,
-    0,
-    true,
-    $("trialSwitch").getAttribute("aria-pressed") !== "true",
-  );
+$("trialSwitch").onclick = () => playTrial(true, 0, true, "choice");
+$("trialFerry").onclick = () => playTrial(true, 0, true);
+$("destinationTrial").onclick = () => playTrial(true, 0, true, "destination");
 $("trialCompare").onclick = () =>
   playTrial(
     $("trialCompare").getAttribute("aria-pressed") !== "true",
@@ -793,7 +860,7 @@ $("trialCompare").onclick = () =>
   );
 $("openTrial").onclick = () => {
   $("routeTrial").showModal();
-  playTrial(true, 0, true);
+  playTrial(true, 0, true, info.trial.destination ? "destination" : "ferry");
 };
 $("trialClose").onclick = () => $("routeTrial").close();
 $("routeTrial").onclose = () => {
@@ -809,6 +876,9 @@ function config(data) {
   if (data.trial) {
     const { frames, candidates, detours, ignored, foreground } = data.trial;
     $("trialSwitch").hidden = !data.trial.choice;
+    $("destinationTrial").hidden = !data.trial.destination;
+    $("trialFerry").hidden = !data.trial.choice && !data.trial.destination;
+    $("trialSummary").classList.toggle("pink", data.trial.color === "magenta");
     const auto = foreground === "semantic_temporal";
     $("railKey").hidden = !auto;
     $("trialNote").textContent =

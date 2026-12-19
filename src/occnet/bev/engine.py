@@ -12,6 +12,7 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .destination import direct, WaterTrack, paint_band
 from .foreground import RailTracker
 from .route_view import CameraChoice, plan_mask, overlay
 from .reef import Reef
@@ -75,6 +76,7 @@ class Engine:
         self.detector = detector
         self.route = route
         self.scene = scene
+        self.water = {n: WaterTrack() for n in profile.cameras}
         self.rails = {n: RailTracker() for n in profile.cameras}
         self.choices = {k: CameraChoice() for k in ("raw", "level")}
         self.limits = Limits()
@@ -91,6 +93,7 @@ class Engine:
         return {name: ref.finish() for name, ref in self.references.items()}
 
     def missing(self, name):
+        self.water[name] = WaterTrack()
         self.rails[name] = RailTracker()
         self.motion.previous.pop(name, None)
         self.departure[name] = Departure()
@@ -107,7 +110,7 @@ class Engine:
             raise Unavailable("resolution_changed")
         return View(pose, cam, cfg)
 
-    def process(self, frames, timeline, t, *, action=None):
+    def process(self, frames, timeline, t, *, action=None, destination=None):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
         state = dict(
@@ -143,8 +146,11 @@ class Engine:
         target = sailing["learned"].get("level", 0)
         if target > max(wind.get("level", 0), wind.get("peak_level", 0)):
             wind.update(status="learned", wind_level=wind["level"], level=target)
-        if self.route is not None:
-            state["route"] = (origin.ne(self.route) @ body).tolist()
+        route = self.route
+        if destination is not None:
+            state["destination"], route = direct(origin, pose.heading, destination)
+        if route is not None:
+            state["route"] = (origin.ne(route) @ body).tolist()
         cells = {}
         for frame in frames:
             name = frame.camera
@@ -205,8 +211,50 @@ class Engine:
                 item["ignored_buoy_hits"] = detected - len(hits)
                 hidden |= (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48)
             positioned = project_contacts(view, hits, self.limits)
-            ref = view.local.ne(ecef(vessel_frame(at, vessel)))
-            mask, plan = plan_mask(view, self.route, ref, hidden)
+            exposure_origin = Local(*vessel_frame(at, vessel))
+            ref = view.local.ne(exposure_origin.origin)
+            active = route
+            if destination is not None and route is not None:
+                _, active = direct(exposure_origin, at.heading, destination)
+            if active is not None and destination is not None and hidden is not None:
+                blocked = hidden.astype(np.uint8)
+                for hit in hits:
+                    cv2.circle(
+                        blocked, (int(hit.u * 640 / w), int(hit.v * 360 / h)), 8, 1, -1
+                    )
+                path = self.water[name].update(
+                    frame.time,
+                    view,
+                    ref,
+                    active[1],
+                    blocked > 0,
+                    vessel.beam_m,
+                    vessel.length_m,
+                )
+                mask = np.zeros(image.shape[:2], np.uint8)
+                plan = dict(status="unverified")
+                if path is not None:
+                    paint_band(image, path["edges"], path["outer"])
+                    local = origin.ne(view.local.origin) + path["ne"]
+                    plan.update(
+                        status="water",
+                        detour=path["detour"],
+                        reach_m=path["reach_m"],
+                        candidate=(local @ body).tolist(),
+                    )
+                    cv2.polylines(
+                        mask,
+                        [np.rint(path["pixels"] * 256).astype(np.int32)],
+                        False,
+                        255,
+                        max(3, w // 150),
+                        cv2.LINE_AA,
+                        shift=8,
+                    )
+            else:
+                mask, plan = plan_mask(
+                    view, active, ref, hidden, image=image, beam=vessel.beam_m
+                )
             item["plan"] = plan
             for hit in positioned:
                 uv = round(hit["u"]), round(hit["v"])

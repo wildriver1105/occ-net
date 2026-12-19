@@ -66,7 +66,7 @@ def frame_clock(cap, index, times):
 def draw(img, index, status, estimated, xte, paths, dots):
     w = img.shape[1]
     thick = max(2, round(w / 380))
-    for color, stroke in (((48, 34, 13), thick + 4), ((255, 175, 24), thick)):
+    for color, stroke in (((48, 34, 13), thick + 4), ((174, 69, 255), thick)):
         cv2.polylines(img, paths, False, color, stroke, cv2.LINE_AA)
     for actual, predicted in dots:
         cv2.drawMarker(

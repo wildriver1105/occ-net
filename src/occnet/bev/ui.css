@@ -1017,3 +1017,35 @@ form > .bar:last-child {
 #railKey {
   color: var(--blue);
 }
+#goalForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+}
+#goalForm input {
+  flex: 1 1 110px;
+  width: 130px;
+}
+#goalError {
+  color: var(--amber);
+}
+#goalReadout {
+  font-size: 14px;
+  padding: 8px 16px;
+  background: #2d1931;
+  color: #ffbbdc;
+}
+.trialSummary.pink b:first-child {
+  color: #ff63bc;
+}
+@media (max-width: 550px) {
+  .map > .bar,
+  #routeTrial .bar {
+    flex-wrap: wrap;
+  }
+  #routeTrial .bar button {
+    padding: 6px 9px;
+  }
+}

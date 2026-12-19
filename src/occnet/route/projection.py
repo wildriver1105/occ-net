@@ -196,7 +196,7 @@ class View:
         ne = self.local.ne(xyz)
         return self.project(np.array([[*ne, -height]]))[0]
 
-    def plan(self, route_xyz, *, ahead_m=None, reference_ne=None):
+    def plan(self, route_xyz, *, ahead_m=None, reference_ne=None, visible_ne=None):
         """Distance to the finite polyline and the visible parts of its legs."""
         if np.max(np.linalg.norm(route_xyz - self.local.origin, axis=1)) > 100000:
             raise Unavailable("outside_local_chart")
@@ -233,5 +233,7 @@ class View:
             visible = np.flatnonzero(np.isfinite(pixels[:, 0]))
             for run in np.split(visible, np.flatnonzero(np.diff(visible) > 1) + 1):
                 if len(run) >= 2:
+                    if visible_ne is not None:
+                        visible_ne.append(path[run])
                     paths.append(np.rint(pixels[run]).astype(np.int32))
         return leg + 1, float(xte), float(distance[leg]), paths
