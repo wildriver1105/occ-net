@@ -10,13 +10,13 @@ const modes = {
   demo: "합성 시연",
   sensor: "실선 · 센서",
   live: "실선 · 카메라",
-  stop: "수신 중지",
+  stop: "입력 대기",
   replay: "녹화 재생",
 };
 const messages = {
   ok: "자세 보정 중",
   waiting_for_sensors: "센서 대기",
-  stopped: "수신 중지",
+  stopped: "카메라와 센서를 연결하세요",
   connecting: "연결 중",
   finished: "재생 종료",
   missing_variation: "자편각 미수신",
@@ -657,15 +657,17 @@ function showModes() {
     return;
   }
   $("modeNote").textContent =
-    modes.includes("sail") && !state.vessel?.polar
-      ? "범주 · 3D 선박 설정에서 폴라를 등록하세요."
-      : modes.includes("sail") && !state.vessel?.maneuver
-        ? "범주 · 선회 성능을 입력하세요."
-        : !state.destination
-          ? "목적지 경로 · 두 모드 동시 선택 가능"
-          : modes.length === 2
-            ? "기주와 범주 비교 중"
-            : "다른 모드도 눌러 함께 비교하세요.";
+    state.mode === "stop"
+      ? "입력 연결 후 목적지를 지정하세요."
+      : modes.includes("sail") && !state.vessel?.polar
+        ? "범주 · 3D 선박 설정에서 폴라를 등록하세요."
+        : modes.includes("sail") && !state.vessel?.maneuver
+          ? "범주 · 선회 성능을 입력하세요."
+          : !state.destination
+            ? "목적지 경로 · 두 모드 동시 선택 가능"
+            : modes.length === 2
+              ? "기주와 범주 비교 중"
+              : "다른 모드도 눌러 함께 비교하세요.";
 }
 for (const [key, button] of Object.entries(modeButtons))
   button.onclick = async () => {
@@ -702,12 +704,13 @@ function camera() {
   const cam = state.cameras?.[name];
   const plan = cam?.plan;
   const mount = info?.profile.cameras[name];
-  $("mountView").textContent = mount
-    ? `설치 위치 (m) · 전후 ${fmt(mount.position_frd_m[0])} / 좌우 ${fmt(mount.position_frd_m[1])} · 상대 방위 ${fmt(mount.yaw_deg)}°` +
-      (cam?.ignored_buoy_hits != null
-        ? ` · 부표 신호 중 미채택 ${cam.ignored_buoy_hits}건 · 장애물 추정 ${cam.objects?.filter((o) => o.status === "obstacle").length ?? 0}건`
-        : "")
-    : "";
+  $("mountView").textContent =
+    mount && state.mode !== "stop"
+      ? `설치 위치 (m) · 전후 ${fmt(mount.position_frd_m[0])} / 좌우 ${fmt(mount.position_frd_m[1])} · 상대 방위 ${fmt(mount.yaw_deg)}°` +
+        (cam?.ignored_buoy_hits != null
+          ? ` · 부표 신호 중 미채택 ${cam.ignored_buoy_hits}건 · 장애물 추정 ${cam.objects?.filter((o) => o.status === "obstacle").length ?? 0}건`
+          : "")
+      : "";
   if (cam?.objects) {
     const nearest = cam.objects
       .filter((o) => o.status === "obstacle")
@@ -806,6 +809,7 @@ function camera() {
   }
   advice(cam);
   const ok = cam?.status === "ok";
+  if (!ok) $("image").removeAttribute("src");
   $("image").hidden = !ok;
   $("empty").hidden = ok;
   if (ok)
@@ -920,7 +924,9 @@ function render(s) {
     ? "SeaTalk · 수신 후 경과"
     : mode === "demo"
       ? "시뮬레이션"
-      : "로그";
+      : mode === "replay"
+        ? "로그"
+        : "수신 대기";
   $("clock").textContent =
     s.timestamp == null
       ? ""
@@ -1058,7 +1064,10 @@ function config(data) {
   }
   $("trialError").textContent = "";
   $("reefNow").value = "";
-  $("vessel").textContent = info.profile.vessel.name;
+  $("vessel").textContent =
+    info.profile.vessel.name === "Demo 36"
+      ? "선박 설정 필요"
+      : info.profile.vessel.name;
   let choice = $("camera").value;
   const names = Object.keys(info.profile.cameras);
   if (info.mode === "live")
@@ -1703,12 +1712,7 @@ function dialog(edit) {
     const select = el("select");
     select.className = "wide";
     select.setAttribute("aria-label", "입력 종류");
-    for (const k of [
-      "demo",
-      "sensor",
-      "live",
-      ...(info.replay ? ["replay"] : []),
-    ])
+    for (const k of ["sensor", "live", ...(info.replay ? ["replay"] : [])])
       select.add(new Option(modes[k], k, false, k === connection.mode));
     $("fields").append(select);
     const host = field("게이트웨이 IPv4", connection, "host", "text"),
@@ -1721,9 +1725,7 @@ function dialog(edit) {
       host.parentNode.hidden = port.parentNode.hidden = !use;
       note.textContent = use
         ? "선박에서 측정한 설치값과 장치 번호를 먼저 확인하세요. 수신 로그는 이 컴퓨터에 저장됩니다."
-        : connection.mode === "demo"
-          ? "합성 영상과 가상 센서로 관측을 시험합니다."
-          : "지정한 녹화 파일을 처음부터 재생합니다.";
+        : "지정한 녹화 파일을 처음부터 재생합니다.";
     };
     select.onchange();
   }

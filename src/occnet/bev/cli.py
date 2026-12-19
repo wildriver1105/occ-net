@@ -52,7 +52,7 @@ def dashboard(
         None, help="Unique live voyage ID. Reuse across reconnects."
     ),
 ):
-    """Open a local BEV monitor. Starts with synthetic data unless a source is specified."""
+    """Open a local BEV monitor. Wait for input unless a sensor or recording is specified."""
     from http.server import ThreadingHTTPServer
     import cv2
     import yaml
@@ -100,7 +100,7 @@ def dashboard(
             try:
                 app.control(
                     dict(
-                        mode="sensor" if host else "replay" if videos else "demo",
+                        mode="sensor" if host else "replay" if videos else "stop",
                         host=host,
                         port=gateway_port,
                     )
