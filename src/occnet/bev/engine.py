@@ -255,15 +255,23 @@ class Engine:
                     hidden,
                     vessel.beam_m,
                     vessel.length_m,
+                    objects=item.get("objects", ()),
+                    heading=at.heading,
                 )
                 mask = np.zeros(image.shape[:2], np.uint8)
-                plan = dict(status="unverified")
+                plan = dict(
+                    status="unverified",
+                    method=self.water[name].method
+                    if item["visibility"] == "ok"
+                    else "visibility",
+                )
                 if path is not None:
                     paint_band(image, path["edges"], path["outer"])
                     local = origin.ne(view.local.origin) + path["ne"]
                     plan.update(
                         status="water",
                         detour=path["detour"],
+                        side=path.get("side"),
                         reach_m=path["reach_m"],
                         candidate=(local @ body).tolist(),
                     )

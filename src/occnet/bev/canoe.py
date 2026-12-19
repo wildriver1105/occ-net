@@ -7,7 +7,8 @@ from scipy.spatial.transform import Rotation
 from ..geometry import CameraModel
 from ..route.navigation import Pose, ecef
 from ..route.projection import View, Settings
-from .destination import direct, WaterTrack, cross_sections
+from .destination import direct, WaterTrack
+from .detour import straight_strip
 from .foreground import RailTracker
 from .surface import SurfaceTracker, GRID
 
@@ -109,19 +110,8 @@ def classify(maps, hidden):
 
 def straight_conflicts(view, target, labels):
     """Highlight blocked pixels inside the unsmoothed straight reference strip."""
-    length = np.linalg.norm(target)
-    end = min(length, 21.0, view.limit)
-    if end < 4.5:
-        return
-    points = np.linspace(3.0, end, 73)[:, None] * target / length
-    edges = cross_sections(view, points, 0.85)
-    bounds = np.concatenate([edges[0], edges[1, ::-1]])
-    if not np.isfinite(bounds).all():
-        return
-    h, w = labels.shape
-    poly = np.floor(bounds * [w / view.cam.width, h / view.cam.height]).astype(np.int32)
-    strip = np.zeros_like(labels)
-    cv2.fillPoly(strip, [poly], 1)
+    end = min(np.linalg.norm(target), 21.0, view.limit)
+    strip = straight_strip(view, np.zeros(2), target, 3.0, end, 1.2, labels.shape)
     labels[(strip > 0) & (labels != WATER)] |= CONFLICT
 
 
@@ -179,6 +169,7 @@ class Calculation:
             eye_height_m=-view.eye[2],
             pixels=[],
             detour=False,
+            method=info["status"],
         )
         if route is not None:
             uv = view.project(np.array([[*target, 0.0]]))[0]
@@ -186,11 +177,21 @@ class Calculation:
                 info["aim"] = uv.tolist()
             if surface.get("visibility", "ok") != "ok":
                 self.track = WaterTrack()
+                info["method"] = "visibility"
                 path = None
             else:
                 path = self.track.update(
-                    info["t_s"], view, np.zeros(2), route[1], labels != WATER, 1.2, 2.0
+                    info["t_s"],
+                    view,
+                    np.zeros(2),
+                    route[1],
+                    labels != WATER,
+                    1.2,
+                    2.0,
+                    objects=surface.get("objects", ()),
+                    heading=reading.pose.heading,
                 )
+                info["method"] = self.track.method
             if path:
                 info.update(
                     pixels=path["pixels"].tolist(),
@@ -199,6 +200,7 @@ class Calculation:
                     reach_m=path["reach_m"],
                     offset_m=path["offset_m"],
                     detour=path["detour"],
+                    side=path.get("side"),
                 )
             straight_conflicts(view, target, labels)
         info["conflicts"] = np.bincount(

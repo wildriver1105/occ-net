@@ -7,6 +7,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
 from ..route.navigation import ecef
+from .detour import choose
 
 MAX_DISTANCE = 20000.0
 ARRIVAL = 3.0
@@ -224,8 +225,11 @@ class WaterTrack:
         self.previous = None
         self.time = None
         self.target = None
+        self.method = "idle"
 
-    def update(self, t, view, ref, target, hidden, beam, length):
+    def update(
+        self, t, view, ref, target, hidden, beam, length, *, objects=(), heading=None
+    ):
         if (
             self.time is None
             or not 0 < t - self.time <= 0.6
@@ -233,6 +237,29 @@ class WaterTrack:
         ):
             self.previous = None
         path = water_path(view, ref, target, hidden, beam, length, self.previous)
+        path, self.method = choose(
+            view,
+            ref,
+            target,
+            hidden,
+            beam,
+            length,
+            self.previous,
+            path,
+            objects,
+            heading,
+        )
+        # A constraint from the last path can also hide a valid new grid branch.
+        if self.method == "no_clearance" and self.previous is not None:
+            path = water_path(view, ref, target, hidden, beam, length)
+            if path is not None:
+                self.method = "replan"
+        if path is not None and path["detour"]:
+            axis = view.local.ne(target) - ref
+            lateral = (path["ne"] - ref) @ np.array([-axis[1], axis[0]])
+            path["side"] = (
+                "starboard" if lateral[np.argmax(abs(lateral))] > 0 else "port"
+            )
         self.previous = (
             None if path is None else view.local.origin + path["ne"] @ view.local.axes
         )

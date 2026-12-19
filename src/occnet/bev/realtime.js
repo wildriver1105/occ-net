@@ -73,6 +73,20 @@ const realtime = (() => {
     uncertain: "판단 보류",
     lost: "일시 가림",
   };
+  const riskName = {
+    high: "위험 높음",
+    caution: "주의",
+    watch: "낮음",
+    unknown: "위험 미정",
+  };
+  const rank = { high: 4, unknown: 3, caution: 2, watch: 1 };
+  const holds = {
+    near_goal: "목적지 근접",
+    limited_view: "시야 범위 부족",
+    visibility: "시야 불량",
+    no_clearance: "통과 폭 미확보",
+    no_water: "수면 미확인",
+  };
   const swatch = (o) =>
     o.kind === "floating"
       ? "#a8ee68"
@@ -84,6 +98,9 @@ const realtime = (() => {
       .filter((o) => o.hits >= 2 || o.blocked)
       .sort(
         (a, b) =>
+          Number(b.in_corridor && b.blocked) -
+            Number(a.in_corridor && a.blocked) ||
+          rank[b.risk] - rank[a.risk] ||
           Number(b.status === "obstacle") - Number(a.status === "obstacle") ||
           Number(b.blocked) - Number(a.blocked) ||
           b.hits - a.hits,
@@ -105,7 +122,7 @@ const realtime = (() => {
       o.distance_m == null ? "거리 미정" : fixed(o.distance_m, 2) + " m";
     const width =
       o.width_m == null ? "폭 미정" : "폭 " + fixed(o.width_m, 2) + " m";
-    return `#${o.id} ${kindName[o.kind]} · ${decisions[o.status]} · ${range} · ${width}`;
+    return `#${o.id} ${kindName[o.kind]} · ${riskName[o.risk]} · ${decisions[o.status]} · ${range} · ${width}`;
   }
   function drawTracks(r) {
     const objects = visibleObjects(r),
@@ -140,7 +157,7 @@ const realtime = (() => {
         ty = Math.max(19, y - 9);
       ctx.fillStyle = "#06131ee6";
       ctx.fillRect(tx, ty - 17, ctx.measureText(label).width + 10, 21);
-      ctx.fillStyle = colour;
+      ctx.fillStyle = o.risk === "high" ? "#ff977e" : colour;
       ctx.fillText(label, tx + 5, ty);
     }
     ctx.restore();
@@ -251,7 +268,7 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     const times = display.map((v) => v.delay).sort((a, b) => a - b);
     const pct = (q) => fixed(times[Math.ceil(q * times.length) - 1]);
     by("Report").textContent =
-      `${fixed(report.elapsed_s)}초 · 후보 ${report.routes}장 (우회 ${report.detours}장) · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
+      `${fixed(report.elapsed_s)}초 · 후보 ${report.routes}장 (우회 ${report.detours}장) · 대체 경로 채택 ${report.replans}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
   }
   async function show(index, measure = false) {
     const token = ++version,
@@ -289,13 +306,13 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
       r.status === "arrived"
         ? "도착 반경 안"
         : !r.pixels.length
-          ? "표시 보류"
+          ? (holds[r.method] ?? "표시 보류")
           : r.detour
-            ? "우회 후보"
+            ? (r.side === "port" ? "좌현" : "우현") + " 우회 후보"
             : "직진 후보";
     const reasons = r.conflicts.flatMap((n, k) => (n ? [labels[k]] : []));
     by("Route").textContent = `${route} · 남은 ${fixed(r.distance_m)} m
-${r.reach_m ? "표시 끝 " + fixed(r.reach_m) + " m · 편차 " + fixed(r.offset_m, 2) + " m" : "표시 구간 없음"}
+${r.reach_m ? (r.method === "replan" ? "재계산 " : "표시 끝 ") + fixed(r.reach_m) + " m · 편차 " + fixed(r.offset_m, 2) + " m" : "표시 구간 없음"}
 직진 폭 겹침 · ${reasons.join(", ") || "미검출"}`;
     stats(r);
     // A second animation callback bounds a paint opportunity on this local host.
@@ -329,7 +346,7 @@ ${r.reach_m ? "표시 끝 " + fixed(r.reach_m) + " m · 편차 " + fixed(r.offse
     freeze(!frozen);
     if (!frozen) show(frames.length - 1);
   };
-  const bookmarks = { Leaf: 146, Tree: 245, Raft: 395 };
+  const bookmarks = { Leaf: 146, Tree: 245, Raft: 395, Bypass: 470 };
   for (const [id, idx] of Object.entries(bookmarks))
     by(id).onclick = () => {
       const target = frames.findIndex((r) => r.frame >= idx);

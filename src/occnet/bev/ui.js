@@ -234,7 +234,8 @@ function chart() {
     path(c, reference, "#240e20", 5);
     path(c, reference, magenta, 2.8);
     c.setLineDash([]);
-    const course = focus?.candidate ?? state.route;
+    const course =
+      focus?.candidate ?? (focus?.status === "unverified" ? [] : state.route);
     if (course.length > 1) {
       const line = course.map(xy);
       path(c, line, "#ff45ae44", state.vessel.beam_m * scale);
@@ -651,8 +652,14 @@ function camera() {
       const type = { floating: "부유물", unknown: "미확인", buoy: "부표" }[
         nearest.kind
       ];
+      const risk = {
+        high: "위험 높음",
+        caution: "주의",
+        watch: "낮음",
+        unknown: "위험 미정",
+      }[nearest.risk];
       $("mountView").textContent +=
-        ` · #${nearest.id} ${type} 약 ${fmt(nearest.distance_m, 1)} m · 폭 ${fmt(nearest.width_m, 2)} m`;
+        ` · #${nearest.id} ${type} · ${risk} · 약 ${fmt(nearest.distance_m, 1)} m · 폭 ${fmt(nearest.width_m, 2)} m`;
     }
   }
   const goal = state.destination;
@@ -675,14 +682,18 @@ function camera() {
           : plan?.[mode] > 0
             ? goal
               ? plan.status === "water"
-                ? `수면 후보 ${fmt(plan.reach_m)} m · 선폭 반영`
+                ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.method === "replan" ? "재계산" : "선폭 반영"}`
                 : "직행 기준선 · 통항 미검증"
               : `분홍 선 · 계획 항로 ${plan.leg}구간` +
                 (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
             : recommended
               ? `현재 시야 밖 · ${recommended} 권장`
               : plan?.status === "unverified"
-                ? "수면 확인 범위 부족"
+                ? ({
+                    near_goal: "목적지 근접",
+                    visibility: "시야 불량",
+                    no_clearance: "통과 폭 미확보",
+                  }[plan.method] ?? "수면 확인 범위 부족")
                 : "항로를 표시할 화면 없음";
   advice(cam);
   const ok = cam?.status === "ok";

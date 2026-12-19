@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .detour import risk_level
+
 GRID = (640, 360)
 BUOY, FLOAT, UNKNOWN = 5, 6, 7
 KINDS = {BUOY: "buoy", FLOAT: "floating", UNKNOWN: "unknown"}
@@ -384,6 +386,8 @@ class SurfaceTracker:
                     status="lost",
                 )
             )
+        for obj in records:
+            obj["risk"] = risk_level(obj)
         self.tracks = tracks
         return (
             mask,
