@@ -2,6 +2,8 @@
 
 import argparse
 from collections import Counter
+from dataclasses import asdict, replace
+import math
 import hashlib
 import json
 from pathlib import Path
@@ -9,10 +11,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from occnet.bev.canoe import Calculation, WATER, samples
+from occnet.bev.canoe import Calculation, Scenario, WATER, samples
 
 
-def compare(folder, baseline):
+def compare(folder, baseline, scenario=Scenario()):
     video = folder / "cam.mp4"
     cache = folder / "detection"
     data = json.loads((cache / "inference.json").read_text())
@@ -24,8 +26,9 @@ def compare(folder, baseline):
     ):
         raise ValueError("Video mismatch")
     readings = samples(folder)
-    calc = Calculation(readings[0], readings[-1].position)
+    calc = Calculation(readings[0], readings[-1].position, scenario)
     previous = -1
+    sample = {}
     result = Counter()
     methods = Counter()
     gained, lost = [], []
@@ -63,6 +66,17 @@ def compare(folder, baseline):
                     (gained if after else lost).append(i)
                 if not after:
                     continue
+                details = new["maneuver"]
+                if details:
+                    rate = math.radians(details["peak_yaw_dps"])
+                    limit = scenario.limits.rate_limit(new["motion"]["speed_mps"])
+                    if rate > limit + 1e-9:
+                        raise ValueError(f"Turn limit violation at frame {i}")
+                if 470 <= i <= 475 and not sample:
+                    sample = {
+                        k: new[k]
+                        for k in ("frame", "side", "reach_m", "offset_m", "maneuver")
+                    }
                 a, b = np.array(new["outer"])
                 poly = np.floor(np.vstack((a, b[::-1])) * 640 / 2048).astype(np.int32)
                 footprint = np.zeros_like(labels)
@@ -76,13 +90,38 @@ def compare(folder, baseline):
         or result["before"] != report["routes"]
     ):
         raise ValueError("Incomplete baseline")
-    return dict(result, methods=methods, gained=gained, lost=lost)
+    return dict(
+        result,
+        scenario=asdict(scenario) if scenario else None,
+        methods=methods,
+        gained=gained,
+        lost=lost,
+        sample=sample,
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path, help="A completed out/bev/canoe-* run")
     parser.add_argument("--folder", type=Path, default=Path("out/destination-trial"))
+    defaults = Scenario()
+    parser.add_argument("--geometry-only", action="store_true")
+    parser.add_argument("--radius-m", type=float, default=defaults.limits.radius_m)
+    parser.add_argument("--wind-kn", type=float, default=defaults.wind_kn)
+    parser.add_argument("--wind-from-deg", type=float, default=defaults.wind_from_deg)
+    parser.add_argument("--current-kn", type=float, default=defaults.current_kn)
+    parser.add_argument("--current-to-deg", type=float, default=defaults.current_to_deg)
     args = parser.parse_args()
+    scenario = (
+        None
+        if args.geometry_only
+        else Scenario(
+            limits=replace(defaults.limits, radius_m=args.radius_m),
+            wind_kn=args.wind_kn,
+            wind_from_deg=args.wind_from_deg,
+            current_kn=args.current_kn,
+            current_to_deg=args.current_to_deg,
+        )
+    )
     cv2.setNumThreads(1)
-    print(json.dumps(compare(args.folder, args.baseline)))
+    print(json.dumps(compare(args.folder, args.baseline, scenario)))
