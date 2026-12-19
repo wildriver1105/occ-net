@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from ..farms.mapper import encode
-from .canoe import CAM_SHA, Calculation, samples
+from .canoe import CAM_SHA, Calculation, samples, Scenario, TEST_POLAR
 from .foreground import Scene
 
 
@@ -145,6 +145,16 @@ def summary(rows, total, elapsed):
         maneuver_holds=sum(
             r.get("method") in ("turn_limit", "slow", "no_maneuver") for r in rows
         ),
+        sail_routes=sum(bool(r.get("sail", {}).get("pixels")) for r in rows),
+        both=sum(
+            bool(r["pixels"]) and bool(r.get("sail", {}).get("pixels")) for r in rows
+        ),
+        sailing_actions={
+            key: sum(
+                r.get("sail", {}).get("sailing", {}).get("action") == key for r in rows
+            )
+            for key in ("hold", "tack", "gybe")
+        },
         surface=surface_summary(rows),
     )
 
@@ -164,20 +174,22 @@ class Replay:
         self.lock = threading.Lock()
         self.models = None
 
-    def stream(self, enabled):
+    def stream(self, enabled, wind_from_deg=270):
+        if type(wind_from_deg) not in (float, int) or not 0 <= wind_from_deg < 360:
+            raise ValueError("시험 풍향은 0~359°로 지정하세요.")
         if not self.lock.acquire(blocking=False):
             raise ValueError("다른 창에서 계산 중입니다. 잠시 후 다시 실행하세요.")
         try:
             if not enabled():
                 raise ValueError("시연 또는 정지 모드에서만 실행할 수 있습니다.")
             with ThreadPoolExecutor(max_workers=1) as executor:
-                yield from self.run(executor, enabled)
+                yield from self.run(executor, enabled, wind_from_deg)
         except (ImportError, RuntimeError, OSError, cv2.error) as exc:
             raise ValueError(f"실시간 시험 실패 · {exc}") from exc
         finally:
             self.lock.release()
 
-    def run(self, executor, enabled):
+    def run(self, executor, enabled, wind_from_deg):
         init = time.monotonic()
         yield dict(type="loading")
         import torch
@@ -189,11 +201,15 @@ class Replay:
         scene, detector = self.models
         predict(executor, scene, detector, np.zeros((1152, 2048, 3), np.uint8))
         first, last = self.readings[0], self.readings[-1]
-        calc = Calculation(first, last.position)
+        calc = Calculation(
+            first, last.position, Scenario(wind_from_deg=wind_from_deg), TEST_POLAR
+        )
         folder = self.out / datetime.now().strftime("canoe-%Y%m%d-%H%M%S-%f")
         folder.mkdir(parents=True)
         meta = dict(
             type="ready",
+            wind_from_deg=wind_from_deg,
+            polar="CANOE-test-v1",
             total=len(self.readings),
             device=scene.device,
             recording=self.video.name,

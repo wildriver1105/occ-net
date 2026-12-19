@@ -58,7 +58,7 @@ def plan_mask(view, route, reference, hidden=None, *, image=None, beam=None):
     )
 
 
-def overlay(image, mask):
+def overlay(image, mask, color=(174, 69, 255)):
     """Reward continuous visible length and central coverage, ignore tiny clips."""
     ys, xs = np.where(mask > 90)
     h, w = mask.shape
@@ -72,7 +72,7 @@ def overlay(image, mask):
     border = cv2.dilate(mask, np.ones((3, 3), np.uint8)) > 70
     image[border] = (48, 14, 37)
     alpha = mask[ys, xs, None].astype(np.float32) / 255
-    image[ys, xs] = image[ys, xs] * (1 - alpha) + np.array([174, 69, 255]) * alpha
+    image[ys, xs] = image[ys, xs] * (1 - alpha) + np.array(color) * alpha
     return round(float(score), 4)
 
 

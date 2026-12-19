@@ -102,6 +102,7 @@ class Dashboard:
         self.destination = None
         self.rail_model = None
         self.canoe = None
+        self.propulsion = ("power",)
         self.trial = None
         self.clips = {}
         self.stop = threading.Event()
@@ -235,6 +236,7 @@ class Dashboard:
                 self.host, self.port = host, port
             self.mode = mode
             self.destination = None
+            self.propulsion = ("power",)
             self.session = uuid4().hex
             self.actions = SimpleQueue()
             self.stop.clear()
@@ -254,6 +256,20 @@ class Dashboard:
             yield from devices.preview(req.get("index"), req.get("name"))
         finally:
             self.preview_lock.release()
+
+    def set_propulsion(self, req):
+        """Session-local display selection, independent from the CANOE trial."""
+        with self.lock:
+            if (
+                self.mode == "stop"
+                or not self.session
+                or req.get("session") != self.session
+            ):
+                raise ValueError("현재 연결을 확인하세요.")
+            modes = req.get("modes")
+            if modes not in (["power"], ["sail"], ["power", "sail"]):
+                raise ValueError("기주 또는 범주를 선택하세요.")
+            self.propulsion = tuple(modes)
 
     def set_destination(self, req):
         """Direct-to is session local and cannot skip a loaded coastal plan."""
@@ -411,7 +427,12 @@ class Dashboard:
         except Empty:
             action = None
         state = engine.process(
-            frames, timeline, t, action=action, destination=self.destination
+            frames,
+            timeline,
+            t,
+            action=action,
+            destination=self.destination,
+            propulsion=self.propulsion,
         )
         if getattr(timeline, "trim_failure", None):
             state["trim_failure"] = timeline.trim_failure
@@ -545,6 +566,7 @@ def handler(app):
                     "/devices",
                     "/preview",
                     "/destination",
+                    "/propulsion",
                     "/realtime",
                 )
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
@@ -567,8 +589,14 @@ def handler(app):
                     if not app.canoe:
                         raise ValueError("CANOE 입력을 지정하세요.")
                     return self.stream_frames(
-                        app.canoe.stream(lambda: app.mode in ("stop", "demo"))
+                        app.canoe.stream(
+                            lambda: app.mode in ("stop", "demo"),
+                            req.get("wind_from_deg", 270),
+                        )
                     )
+                if self.path == "/propulsion":
+                    app.set_propulsion(req)
+                    return self.respond(encode(dict(ok=True)))
                 if self.path == "/destination":
                     app.set_destination(req)
                     return self.respond(encode(dict(ok=True)))

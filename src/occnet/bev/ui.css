@@ -1206,3 +1206,54 @@ form > .bar:last-child {
 #rtObjects:empty {
   display: none;
 }
+
+.routeModes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+}
+.routeModes small,
+#rtScenario {
+  color: var(--muted);
+  font-size: 13px;
+}
+.routeModes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.routeModes button::before {
+  content: "";
+  width: 23px;
+  border-top: 3px solid currentColor;
+}
+.routeModes .sailLine::before {
+  border-top-style: dashed;
+}
+.routeModes .powerLine[aria-pressed="true"] {
+  color: #ff91cb;
+  border-color: #a94b82;
+  background: #40203a;
+}
+.routeModes .sailLine[aria-pressed="true"],
+#rtSailRoute {
+  color: var(--mint);
+}
+#rtSailRoute:not(:empty) {
+  margin-top: 6px;
+}
+#rtScenario {
+  margin: 8px 0 0;
+}
+#fields textarea {
+  width: 100%;
+  resize: vertical;
+  background: #09151e;
+  color: var(--ink);
+  font: 14px/1.6 var(--mono);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}

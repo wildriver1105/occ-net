@@ -89,17 +89,19 @@ def cross_sections(view, points, half_width):
     return view.project(np.column_stack([band, np.zeros(len(band))])).reshape(2, -1, 2)
 
 
-def paint_band(image, edges, outer=None):
+def paint_band(image, edges, outer=None, *, sailing=False):
     """Use subpixel coordinates for the beam strip and its clearance limits."""
 
     def fixed(p):
         return np.rint(p * 256).astype(np.int32)
 
     poly = np.concatenate([edges[0], edges[1, ::-1]])
+    ink = (212, 240, 65) if sailing else (174, 69, 255)
+    guide = (234, 250, 166) if sailing else (214, 162, 255)
     tint = image.copy()
-    cv2.fillPoly(tint, [fixed(poly)], (174, 69, 255), cv2.LINE_AA, shift=8)
+    cv2.fillPoly(tint, [fixed(poly)], ink, cv2.LINE_AA, shift=8)
     cv2.addWeighted(image, 0.74, tint, 0.26, 0, image)
-    for lines, color in [(outer, (214, 162, 255)), (edges, (174, 69, 255))]:
+    for lines, color in [(outer, guide), (edges, ink)]:
         if lines is not None:
             for line in lines:
                 cv2.polylines(

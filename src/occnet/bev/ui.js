@@ -232,7 +232,12 @@ function chart() {
     const reference = state.route.map(xy);
     if (state.destination) c.setLineDash([7, 6]);
     path(c, reference, "#240e20", 5);
-    path(c, reference, magenta, 2.8);
+    path(
+      c,
+      reference,
+      state.destination ? "#adbaca" : magenta,
+      state.destination ? 1.5 : 2.8,
+    );
     c.setLineDash([]);
     const course =
       focus?.candidate ?? (focus?.status === "unverified" ? [] : state.route);
@@ -240,6 +245,17 @@ function chart() {
       const line = course.map(xy);
       path(c, line, "#ff45ae44", state.vessel.beam_m * scale);
       if (focus?.candidate) path(c, line, magenta, 3);
+    }
+    if (focus?.sail?.candidate) {
+      const sail = focus.sail,
+        line = sail.candidate.map(xy);
+      path(c, line, "#50ffe22b", state.vessel.beam_m * scale);
+      c.setLineDash([8, 5]);
+      path(c, line, "#002726", 5);
+      path(c, line, mint, 3);
+      c.setLineDash([]);
+      const idx = sail.sailing.switch_index;
+      if (idx != null) circle(c, ...line[idx], 5, mint, true);
     }
     if (state.destination && reference.length)
       circle(c, ...reference.at(-1), 5, magenta, true);
@@ -627,6 +643,48 @@ $("goalForm").onsubmit = (e) => {
   changeGoal(false);
 };
 $("clearGoal").onclick = () => changeGoal(true);
+let pendingModes = null;
+const modeButtons = { power: $("powerMode"), sail: $("sailMode") };
+function showModes() {
+  const modes = pendingModes ?? state.propulsion ?? ["power"];
+  for (const [key, button] of Object.entries(modeButtons)) {
+    button.disabled = !!pendingModes || !state.session || paused;
+    button.setAttribute("aria-pressed", String(modes.includes(key)));
+  }
+  $("modeNote").textContent =
+    modes.includes("sail") && !state.vessel?.polar
+      ? "범주 · 3D 선박 설정에서 폴라를 등록하세요."
+      : modes.includes("sail") && !state.vessel?.maneuver
+        ? "범주 · 선회 성능을 입력하세요."
+        : !state.destination
+          ? "목적지 경로 · 두 모드 동시 선택 가능"
+          : modes.length === 2
+            ? "기주와 범주 비교 중"
+            : "다른 모드도 눌러 함께 비교하세요.";
+}
+for (const [key, button] of Object.entries(modeButtons))
+  button.onclick = async () => {
+    const modes = state.propulsion ?? ["power"];
+    pendingModes = Object.keys(modeButtons).filter((k) =>
+      k === key ? !modes.includes(k) : modes.includes(k),
+    );
+    if (!pendingModes.length)
+      pendingModes = [key === "power" ? "sail" : "power"];
+    showModes();
+    try {
+      await deviceRequest(
+        "/propulsion",
+        { session: state.session, modes: pendingModes },
+        new AbortController(),
+      );
+      state.propulsion = pendingModes;
+    } catch (e) {
+      $("modeNote").textContent = e.message;
+    } finally {
+      pendingModes = null;
+      showModes();
+    }
+  };
 function camera() {
   const mode = leveled ? "level" : "raw";
   const recommended = state.route_camera?.[mode];
@@ -679,14 +737,14 @@ function camera() {
         ? "계획 항로 없음"
         : plan?.status === "outside_local_chart"
           ? "해도 범위 밖"
-          : plan?.[mode] > 0
+          : plan?.[mode] > 0 && plan.status !== "unverified"
             ? goal
               ? plan.status === "water"
                 ? `${plan.detour ? (plan.side === "port" ? "좌현" : "우현") + " 우회" : "수면"} 후보 ${fmt(plan.reach_m)} m · ${plan.maneuver ? "선회 반영" : "선회 미검증"}`
                 : "직행 기준선 · 통항 미검증"
               : `분홍 선 · 계획 항로 ${plan.leg}구간` +
                 (state.mode === "demo" ? " (합성)" : " · 통항 미검증")
-            : recommended
+            : recommended && recommended !== name
               ? `현재 시야 밖 · ${recommended} 권장`
               : plan?.status === "unverified"
                 ? ({
@@ -714,6 +772,29 @@ function camera() {
     if (plan?.maneuver)
       $("planView").textContent +=
         ` · 최소 반경 ${plan.maneuver.min_radius_m == null ? "직진" : fmt(plan.maneuver.min_radius_m, 1) + " m"}`;
+  }
+  if (plan?.sail) {
+    const sail = plan.sail,
+      turn = sail.sailing;
+    const message = turn
+      ? `${turn.action === "hold" ? "현 택 유지" : fmt(turn.switch_s, 1) + "초 후 " + (turn.action === "tack" ? "태킹" : "자이빙")} · ${fmt(sail.reach_m)} m · 목적지 VMG ${fmt(turn.vmg_kn, 2)} kn`
+      : ({
+          missing_polar: "폴라 미등록",
+          missing_limits: "선회 성능 미등록",
+          missing_scene: "수면 분할 영상 필요",
+          polar_angle: "폴라 풍각 밖",
+          polar_wind: "폴라 풍속 밖",
+          no_sail: "범주 공간 미확보",
+          no_vmg: "전진 불가",
+          slow: "저속 보류",
+          turn_limit: "선회율 한계 초과",
+          near_goal: "목적지 근접",
+          visibility: "시야 불량",
+        }[sail.method] ?? "센서·시야 확인");
+    const power = state.propulsion.includes("power")
+      ? "기주 · " + $("planView").textContent + " / "
+      : "";
+    $("planView").textContent = power + "범주 · " + message;
   }
   advice(cam);
   const ok = cam?.status === "ok";
@@ -818,6 +899,7 @@ function packets() {
 }
 function render(s) {
   state = s;
+  showModes();
   const p = s.pose,
     mode = s.mode;
   $("mode").textContent = modes[mode] || "연결 확인";
@@ -1166,6 +1248,70 @@ function profile() {
     }))
       field(label, v.maneuver, key);
   } else line("선회 성능을 입력하기 전에는 영상 기반 경로만 표시합니다.");
+  const togglePolar = el("button");
+  togglePolar.type = "button";
+  togglePolar.textContent = v.polar ? "폴라 등록 해제" : "범주 폴라 등록";
+  togglePolar.onclick = () => {
+    v.polar = v.polar ? null : {};
+    profile();
+  };
+  $("fields").append(togglePolar);
+  if (v.polar) {
+    const polar = v.polar;
+    line("범주용 선속표 · 단위 kn", "h3");
+    line(
+      "첫 행에 TWS와 진풍각(°)을 쓰고 다음 행부터 진풍속과 각 풍각의 대수속력을 입력하세요. 첫 풍각은 풍상 한계입니다. 쉼표 또는 탭으로 구분합니다.",
+    );
+    const table = el("textarea");
+    table.className = "wide";
+    table.required = true;
+    table.rows = 5;
+    table.setAttribute("aria-label", "선박별 폴라 표");
+    table.placeholder = "TWS,40,60,90,120,150,180";
+    const rows = polar.tws_kn ?? [];
+    if (polar.twa_deg)
+      table.value = [
+        ["TWS", ...polar.twa_deg],
+        ...rows.map((tw, i) => [tw, ...polar.boat_kn[i]]),
+      ]
+        .map((row) => row.join(","))
+        .join("\n");
+    table.oninput = () => {
+      const [header, ...rows] = table.value
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.split(/[,\t]/).map((x) => x.trim()));
+      const angles = header.slice(1).map(Number);
+      polar.twa_deg = angles;
+      polar.tws_kn = rows.map((row) => Number(row[0]));
+      polar.boat_kn = rows.map((row) => row.slice(1).map(Number));
+      const ordered = (xs) =>
+        xs.length >= 2 &&
+        xs.every(
+          (x, i) => x > 0 && Number.isFinite(x) && (!i || x > xs[i - 1]),
+        );
+      table.setCustomValidity(
+        ordered(angles) &&
+          ordered(polar.tws_kn) &&
+          polar.boat_kn.every(
+            (row) =>
+              row.length === angles.length &&
+              row.every((x) => x > 0 && Number.isFinite(x)),
+          )
+          ? ""
+          : "풍각·풍속은 오름차순, 선속은 양수로 모든 칸을 입력하세요.",
+      );
+    };
+    $("fields").append(table);
+    for (const [key, label] of Object.entries({
+      tack_s: "태킹 후 재가속 대기 (s)",
+      gybe_s: "자이빙 후 재가속 대기 (s)",
+      response_s: "선속 응답 시정수 (s)",
+      coast_s: "관성 감속 시정수 (s)",
+    }))
+      field(label, polar, key);
+    line("범주 추천에는 선회 성능과 현재 세일 조합의 폴라가 모두 필요합니다.");
+  }
   const reefs = field(
     "메인 리핑 기준 진풍속 (kn)",
     { value: v.reef_kn.join(", ") },

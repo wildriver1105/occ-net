@@ -81,6 +81,10 @@ const realtime = (() => {
   };
   const rank = { high: 4, unknown: 3, caution: 2, watch: 1 };
   const holds = {
+    no_sail: "범주 공간 미확보",
+    polar_angle: "폴라 풍각 밖",
+    polar_wind: "폴라 풍속 밖",
+    no_vmg: "전진 불가",
     near_goal: "목적지 근접",
     limited_view: "시야 범위 부족",
     visibility: "시야 불량",
@@ -182,6 +186,51 @@ const realtime = (() => {
     if (objects.length > 3)
       list.append("외 " + (objects.length - 3) + "건 · 영상 선택");
   }
+  const enabled = (id) => by(id).getAttribute("aria-pressed") === "true";
+  function routeText(r) {
+    const route =
+      r.status === "arrived"
+        ? "도착 반경 안"
+        : !r.pixels.length
+          ? (holds[r.method] ?? "표시 보류")
+          : r.detour
+            ? (r.side === "port" ? "좌현" : "우현") + " 우회"
+            : "직진 후보";
+    const reasons = r.conflicts.flatMap((n, k) => (n ? [labels[k]] : []));
+    by("Route").textContent = enabled("Path")
+      ? `기주 · ${route} · 남은 ${fixed(r.distance_m)} m`
+      : "";
+    if (enabled("Path") && r.maneuver) {
+      const turn = r.maneuver;
+      by("Route").textContent += `
+전방 ${fixed(r.reach_m)} m · 편차 ${fixed(r.offset_m, 2)} m
+${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radius_m, 1) + " m"} · ${fixed(turn.end_s)}초 예측`;
+    }
+    const s = r.sail,
+      t = s?.sailing;
+    let text = "";
+    if (enabled("Sail")) {
+      if (t) {
+        const action =
+          t.action === "hold"
+            ? "현 택 유지"
+            : fixed(t.switch_s) +
+              "초 후 " +
+              (t.action === "tack" ? "태킹" : "자이빙");
+        text = `범주 · ${action}
+전방 ${fixed(s.reach_m)} m · 목적지 VMG ${fixed(t.vmg_kn, 2)} kn
+끝 풍각 ${fixed(t.twa_deg)}° · 폴라 ${fixed(t.target_kn, 2)} kn`;
+      } else
+        text =
+          "범주 · " +
+          (holds[s?.method] ??
+            (r.status === "arrived" ? "도착 반경 안" : "표시 보류"));
+    }
+    by("SailRoute").textContent = text;
+    by("Scenario").textContent = r.motion
+      ? `시험용 폴라 · 최소 반경 ${r.motion.limits.radius_m} m · 진풍 ${r.motion.wind_from_deg}°에서 ${r.motion.wind_kn} kn · 조류 ${r.motion.current_to_deg}°로 ${r.motion.current_kn} kn · 직진 폭 겹침 ${reasons.join(", ") || "미검출"}`
+      : "";
+  }
   function repaint() {
     if (!active) return;
     const { photo, raw, r } = active;
@@ -190,11 +239,12 @@ const realtime = (() => {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(layer, 0, 0, view.width, view.height);
     }
-    if (by("Path").checked) {
+    routeText(r);
+    {
       ctx.save();
       ctx.scale(view.width / 2048, view.height / 1152);
       ctx.lineCap = ctx.lineJoin = "round";
-      if (r.pixels.length) {
+      if (enabled("Path") && r.pixels.length) {
         line(
           r.edges[0].concat(r.edges[1].slice().reverse()),
           "#ff45ae50",
@@ -205,6 +255,48 @@ const realtime = (() => {
         for (const side of r.edges) line(side, "#ff78c3", 2.5);
         line(r.pixels, "#310e28", 13);
         line(r.pixels, "#ff45ae", 8);
+      }
+      const sail = r.sail;
+      if (enabled("Sail") && sail?.pixels.length) {
+        const both = enabled("Path") && r.pixels.length;
+        line(
+          sail.edges[0].concat(sail.edges[1].slice().reverse()),
+          "#38efce35",
+          1,
+          true,
+        );
+        for (const edge of sail.outer) line(edge, "#adfff0", 2);
+        for (const edge of sail.edges) line(edge, "#40ecd0", 2.5);
+        ctx.setLineDash([26, 18]);
+        line(sail.pixels, "#032526", both ? 11 : 14);
+        line(sail.pixels, "#47ffe2", 8);
+        ctx.setLineDash([]);
+        const idx = sail.sailing.switch_index;
+        if (idx != null) {
+          const [x, y] = sail.pixels[idx];
+          ctx.beginPath();
+          ctx.arc(x, y, 13, 0, 2 * Math.PI);
+          ctx.fillStyle = "#052c30";
+          ctx.fill();
+          ctx.strokeStyle = "#47ffe2";
+          ctx.lineWidth = 5;
+          ctx.stroke();
+          const tx = Math.max(4, Math.min(1760, x - 120)),
+            ty = Math.max(4, y - 126);
+          ctx.fillStyle = "#061c29ee";
+          ctx.fillRect(tx, ty, 240, 58);
+          ctx.fillStyle = "#68ffe5";
+          ctx.textAlign = "center";
+          ctx.font = "bold 30px system-ui";
+          ctx.fillText(
+            (sail.sailing.action === "tack" ? "태킹" : "자이빙") +
+              " · " +
+              fixed(sail.sailing.switch_s) +
+              "초",
+            tx + 120,
+            ty + 39,
+          );
+        }
       }
       if (r.aim) {
         ctx.beginPath();
@@ -271,7 +363,7 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     const times = display.map((v) => v.delay).sort((a, b) => a - b);
     const pct = (q) => fixed(times[Math.ceil(q * times.length) - 1]);
     by("Report").textContent =
-      `${fixed(report.elapsed_s)}초 · 후보 ${report.routes}장 (우회 ${report.detours}장) · 선회 구간 미확보 ${report.maneuver_holds}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
+      `${fixed(report.elapsed_s)}초 · 기주 ${report.routes}장 · 범주 ${report.sail_routes}장 · 동시 ${report.both}장 · 태킹 ${report.sailing_actions.tack}장 / 자이빙 ${report.sailing_actions.gybe}장 · 서버 중앙값 / P95 ${t.server_ms.p50} / ${t.server_ms.p95} ms · ${times.length ? "표시 추정 " + pct(0.5) + " / " + pct(0.95) + " ms (" + times.length + "장)" : "표시 측정 없음"} · 준비 ${fixed(meta.warmup_ms / 1000)}초 별도`;
   }
   async function show(index, measure = false) {
     const token = ++version,
@@ -309,25 +401,6 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     if (m) {
       by("Pose").textContent += `
 대지 ${fixed(m.sog_kn, 2)} kn · 선회 ${fixed(m.yaw_dps, 1)}°/s`;
-      by("Scenario").textContent =
-        `기주 가정 · 최소 반경 ${m.limits.radius_m} m · 응답 지연 ${m.limits.delay_s}초 · 진풍 ${m.wind_from_deg}°에서 ${m.wind_kn} kn · 조류 ${m.current_to_deg}°로 ${m.current_kn} kn`;
-    }
-    const route =
-      r.status === "arrived"
-        ? "도착 반경 안"
-        : !r.pixels.length
-          ? (holds[r.method] ?? "표시 보류")
-          : r.detour
-            ? (r.side === "port" ? "좌현" : "우현") + " 우회 후보"
-            : "직진 후보";
-    const reasons = r.conflicts.flatMap((n, k) => (n ? [labels[k]] : []));
-    by("Route").textContent = `${route} · 남은 ${fixed(r.distance_m)} m
-${r.reach_m ? (r.method === "replan" ? "재계산 " : "표시 끝 ") + fixed(r.reach_m) + " m · 편차 " + fixed(r.offset_m, 2) + " m" : "표시 구간 없음"}
-직진 폭 겹침 · ${reasons.join(", ") || "미검출"}`;
-    if (r.maneuver) {
-      const turn = r.maneuver;
-      by("Route").textContent += `
-${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radius_m, 1) + " m"} · ${fixed(turn.end_s)}초 예측`;
     }
     stats(r);
     // A second animation callback bounds a paint opportunity on this local host.
@@ -356,7 +429,17 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
     if (!value) point = null;
     if (active) stats(active.r);
   }
-  by("Tracks").onchange = by("Path").onchange = by("Mask").onchange = repaint;
+  by("Tracks").onchange = by("Mask").onchange = repaint;
+  for (const [id, other] of [
+    ["Path", "Sail"],
+    ["Sail", "Path"],
+  ])
+    by(id).onclick = () => {
+      if (enabled(id) && !enabled(other))
+        by(other).setAttribute("aria-pressed", "true");
+      by(id).setAttribute("aria-pressed", String(!enabled(id)));
+      repaint();
+    };
   by("Freeze").onclick = () => {
     freeze(!frozen);
     if (!frozen) show(frames.length - 1);
@@ -410,7 +493,15 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
     by("Counts").textContent = by("Objects").textContent = "";
     by("Seek").disabled = by("Freeze").disabled = true;
     by("Seek").max = by("Seek").value = 0;
-    for (const key of ["Time", "Pose", "Route", "Stats", "Report", "Scenario"])
+    for (const key of [
+      "Time",
+      "Pose",
+      "Route",
+      "SailRoute",
+      "Stats",
+      "Report",
+      "Scenario",
+    ])
       by(key).textContent = "";
     by("Status").textContent = "모델 준비 중…";
     by("Mode").textContent = "CANOE · 기록 입력 ×1";
@@ -420,7 +511,7 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
       const response = await fetch("/realtime", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify({ wind_from_deg: Number(by("Wind").value) }),
         signal: current.signal,
       });
       if (!response.ok) throw new Error("시험을 시작할 수 없습니다.");

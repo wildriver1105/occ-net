@@ -70,6 +70,27 @@
               </select></label
             >
           </div>
+          <div class="routeModes" aria-label="목적지 경로 추천">
+            <button
+              type="button"
+              id="powerMode"
+              class="powerLine"
+              aria-pressed="true"
+            >
+              기주
+            </button>
+            <button
+              type="button"
+              id="sailMode"
+              class="sailLine"
+              aria-pressed="false"
+            >
+              범주
+            </button>
+            <small id="modeNote" role="status"
+              >두 경로를 함께 선택할 수 있습니다.</small
+            >
+          </div>
           <form id="goalForm" hidden>
             <input
               id="goalLat"
@@ -235,6 +256,35 @@
         <button id="trialClose">닫기</button>
       </div>
       <section id="realtime" hidden>
+        <div class="routeModes">
+          <button
+            type="button"
+            id="rtPath"
+            class="powerLine"
+            aria-pressed="true"
+          >
+            기주
+          </button>
+          <button
+            type="button"
+            id="rtSail"
+            class="sailLine"
+            aria-pressed="true"
+          >
+            범주
+          </button>
+          <small>중복 선택 가능</small>
+          <span class="push"></span>
+          <label
+            >시험 진풍향
+            <select id="rtWind">
+              <option value="10">010° · 순풍</option>
+              <option value="270">270° · 이전 시험</option>
+              <option value="160">160° · 맞바람 구간</option>
+            </select>
+          </label>
+          <small>다음 실행에 적용</small>
+        </div>
         <div class="rtLayout">
           <div>
             <canvas
@@ -266,14 +316,16 @@
             <h3>동기화한 센서</h3>
             <div id="rtPose">GNSS / INS 대기</div>
             <h3>목적지 추적</h3>
-            <div id="rtRoute">계산 대기</div>
+            <div class="rtPlans">
+              <div id="rtRoute">계산 대기</div>
+              <div id="rtSailRoute"></div>
+            </div>
             <h3>실시간 성능</h3>
             <div id="rtStats">측정 대기</div>
           </aside>
         </div>
         <div id="rtScenario"></div>
         <div class="rtLegend">
-          <label><input id="rtPath" type="checkbox" checked />항로</label>
           <label><input id="rtMask" type="checkbox" checked />판정 영역</label>
           <label><input id="rtTracks" type="checkbox" checked />추적</label>
           <span>수면 후보</span><span>수면 불확실·육지</span

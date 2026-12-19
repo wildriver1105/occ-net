@@ -78,6 +78,7 @@ class Engine:
         self.detector = detector
         self.route = route
         self.scene = scene
+        self.sailing = {n: WaterTrack() for n in profile.cameras}
         self.water = {n: WaterTrack() for n in profile.cameras}
         self.surfaces = {n: SurfaceTracker() for n in profile.cameras}
         self.rails = {n: RailTracker() for n in profile.cameras}
@@ -97,6 +98,7 @@ class Engine:
 
     def missing(self, name):
         self.water[name] = WaterTrack()
+        self.sailing[name] = WaterTrack()
         self.rails[name] = RailTracker()
         self.surfaces[name] = SurfaceTracker()
         self.motion.previous.pop(name, None)
@@ -114,11 +116,26 @@ class Engine:
             raise Unavailable("resolution_changed")
         return View(pose, cam, cfg)
 
-    def process(self, frames, timeline, t, *, action=None, destination=None):
+    def process(
+        self,
+        frames,
+        timeline,
+        t,
+        *,
+        action=None,
+        destination=None,
+        propulsion=("power",),
+    ):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
         state = dict(
-            timestamp=t, vessel=asdict(vessel), cameras={}, cells=[], areas=[], route=[]
+            timestamp=t,
+            vessel=asdict(vessel),
+            propulsion=propulsion,
+            cameras={},
+            cells=[],
+            areas=[],
+            route=[],
         )
         try:
             if hasattr(timeline, "timeline"):
@@ -247,6 +264,7 @@ class Engine:
             active = route
             if destination is not None and route is not None:
                 _, active = direct(exposure_origin, at.heading, destination)
+            sail_mask = None
             if active is not None and destination is not None and hidden is not None:
                 motion = None
                 hold = None
@@ -260,11 +278,12 @@ class Engine:
                         item["motion"] = asdict(motion)
                     except Unavailable as exc:
                         hold = str(exc)
-                if hold:
-                    self.water[name] = WaterTrack()
-                    path = None
-                else:
-                    path = self.water[name].update(
+
+                def candidate(tracks, reason, polar=None):
+                    if reason:
+                        tracks[name] = WaterTrack()
+                        return None, dict(status="unverified", method=reason)
+                    path = tracks[name].update(
                         frame.time,
                         view,
                         ref,
@@ -275,37 +294,82 @@ class Engine:
                         objects=item.get("objects", ()),
                         heading=at.heading,
                         motion=motion,
+                        polar=polar,
                     )
-                mask = np.zeros(image.shape[:2], np.uint8)
-                plan = dict(status="unverified", method=hold or self.water[name].method)
-                if path is not None:
-                    paint_band(image, path["edges"], path["outer"])
-                    local = origin.ne(view.local.origin) + path["ne"]
-                    plan.update(
-                        status="water",
-                        detour=path["detour"],
-                        side=path.get("side"),
-                        maneuver=path.get("maneuver"),
-                        reach_m=path["reach_m"],
-                        candidate=(local @ body).tolist(),
-                    )
-                    cv2.polylines(
-                        mask,
-                        [np.rint(path["pixels"] * 256).astype(np.int32)],
-                        False,
-                        255,
-                        max(3, w // 150),
-                        cv2.LINE_AA,
-                        shift=8,
-                    )
-            else:
-                mask, plan = plan_mask(
-                    view, active, ref, hidden, image=image, beam=vessel.beam_m
+                    result = dict(status="unverified", method=tracks[name].method)
+                    if path is not None:
+                        local = origin.ne(view.local.origin) + path["ne"]
+                        result.update(
+                            status="water",
+                            detour=path["detour"],
+                            side=path.get("side"),
+                            maneuver=path.get("maneuver"),
+                            reach_m=path["reach_m"],
+                            candidate=(local @ body).tolist(),
+                        )
+                        if polar:
+                            result["sailing"] = path["sailing"]
+                    return path, result
+
+                def paint(path, sailing=False):
+                    line = np.zeros(image.shape[:2], np.uint8)
+                    if path is not None:
+                        paint_band(image, path["edges"], path["outer"], sailing=sailing)
+                        pixels = np.rint(path["pixels"] * 256).astype(np.int32)
+                        cv2.polylines(
+                            line,
+                            [pixels],
+                            False,
+                            255,
+                            max(3, w // 150),
+                            cv2.LINE_AA,
+                            shift=8,
+                        )
+                        if sailing and plan.get("candidate"):
+                            # Leave the motor track visible even on a shared leg.
+                            for k in range(1, len(pixels), 4):
+                                cv2.polylines(
+                                    line,
+                                    [pixels[k : k + 2]],
+                                    False,
+                                    0,
+                                    max(5, w // 120),
+                                    cv2.LINE_AA,
+                                    shift=8,
+                                )
+                    return line
+
+                power, plan = candidate(
+                    self.water, hold if "power" in propulsion else "disabled"
                 )
+                mask = paint(power)
+                if "sail" in propulsion:
+                    reason = hold
+                    if vessel.polar is None:
+                        reason = "missing_polar"
+                    elif vessel.maneuver is None:
+                        reason = "missing_limits"
+                    sail, plan["sail"] = candidate(self.sailing, reason, vessel.polar)
+                    if sail is not None:
+                        sail_mask = paint(sail, True)
+                else:
+                    self.sailing[name] = WaterTrack()
+            else:
+                if destination is not None and "power" not in propulsion:
+                    mask = np.zeros(image.shape[:2], np.uint8)
+                    plan = dict(status="unverified", method="disabled")
+                else:
+                    mask, plan = plan_mask(
+                        view, active, ref, hidden, image=image, beam=vessel.beam_m
+                    )
+                if destination is not None and "sail" in propulsion:
+                    plan["sail"] = dict(status="unverified", method="missing_scene")
             item["plan"] = plan
             for hit in positioned:
                 uv = round(hit["u"]), round(hit["v"])
                 cv2.circle(mask, uv, max(6, image.shape[1] // 80), 0, -1)
+                if sail_mask is not None:
+                    cv2.circle(sail_mask, uv, max(6, image.shape[1] // 80), 0, -1)
                 cv2.circle(
                     image,
                     uv,
@@ -332,6 +396,14 @@ class Engine:
             leveled = cv2.remap(image, *warp, cv2.INTER_LINEAR)
             plan["raw"] = overlay(thumb, cv2.resize(mask, thumb.shape[1::-1]))
             plan["level"] = overlay(leveled, cv2.remap(mask, *warp, cv2.INTER_LINEAR))
+            if sail_mask is not None:
+                for key, out, lines in (
+                    ("raw", thumb, cv2.resize(sail_mask, thumb.shape[1::-1])),
+                    ("level", leveled, cv2.remap(sail_mask, *warp, cv2.INTER_LINEAR)),
+                ):
+                    plan[key] = max(
+                        plan[key], overlay(out, lines, color=(212, 240, 65))
+                    )
             item.update(
                 status="ok",
                 pose=asdict(at),

@@ -11,6 +11,7 @@ from ..geometry import CameraModel
 from ..route.projection import Settings, pixel_rays
 from .reef_position import validate_positions
 from .maneuver import Limits as ManeuverLimits
+from .sailing import Polar
 
 
 def vector(x):
@@ -31,9 +32,19 @@ class Vessel:
     reef_plan: str = "main"
     reef_sensors: dict = field(default_factory=dict)
     maneuver: ManeuverLimits | None = None
+    polar: Polar | None = None
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if isinstance(self.polar, dict):
+            try:
+                self.polar = Polar(**self.polar)
+            except TypeError as exc:
+                raise ValueError(
+                    "폴라 표와 태킹·자이빙·가속·감속 시간을 모두 입력하세요."
+                ) from exc
+        if self.polar is not None and not isinstance(self.polar, Polar):
+            raise ValueError("Invalid sailing polar")
         if isinstance(self.maneuver, dict):
             try:
                 self.maneuver = ManeuverLimits(**self.maneuver)
