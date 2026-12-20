@@ -24,6 +24,24 @@ def dashboard(
     resonance: bool = typer.Option(
         False, "--resonance", help="Use local Resonance current waypoint for display"
     ),
+    osean_device: str | None = typer.Option(
+        None, help="Osean display device ID (not the device key)"
+    ),
+    osean_link: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Boat display osean.json for device and boat IDs",
+    ),
+    osean_plan: str | None = typer.Option(
+        None, help="Saved Osean plan ID, or select in the live dashboard"
+    ),
+    osean_token_file: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="Rotating Osean Firebase ID token file, default OSEAN_ID_TOKEN",
+    ),
     trim_host: str | None = typer.Option(
         None, help="Optional separate local IPv4 TCP trim sensor stream"
     ),
@@ -83,6 +101,7 @@ def dashboard(
     from http.server import ThreadingHTTPServer
     import cv2
     import yaml
+    from ..route.osean import Config as OseanConfig
     from .profile import Profile
     from .server import Dashboard, handler, gateway
 
@@ -92,11 +111,21 @@ def dashboard(
         if not config and not path.exists():
             path = Path("configs/vessel.yaml")
         profile = Profile.load(path)
-        if (resonance and axiom_src is not None) or (
-            route and (resonance or axiom_src is not None)
-        ):
-            raise ValueError("Select only one of --route, --resonance, --axiom-src")
-        if video and (axiom or axiom_src is not None or resonance):
+
+        if osean_device is not None and osean_link:
+            raise ValueError("Choose --osean-device or --osean-link")
+        osean = None
+        if osean_link:
+            osean = OseanConfig.from_link(osean_link, osean_plan, osean_token_file)
+        elif osean_device is not None:
+            osean = OseanConfig(osean_device, osean_plan, osean_token_file)
+        elif osean_plan is not None or osean_token_file:
+            raise ValueError("Specify --osean-device or --osean-link")
+        if sum((bool(route), resonance, axiom_src is not None, osean is not None)) > 1:
+            raise ValueError(
+                "Select only one of --route, --resonance, --axiom-src or Osean"
+            )
+        if video and (axiom or axiom_src is not None or resonance or osean):
             raise ValueError("External navigation inputs require live mode")
         videos = {}
         for spec in video or []:
@@ -133,6 +162,7 @@ def dashboard(
         app.axiom = axiom or axiom_src is not None
         app.axiom_src = axiom_src
         app.resonance = resonance
+        app.osean_config = osean
         if canoe:
             if not rail_model:
                 raise ValueError("--canoe requires --rail-model")

@@ -31,6 +31,7 @@ from ..route.navigation import read_route, ecef, Unavailable, coordinates, Local
 from .destination import direct
 from ..route.axiom import Navigation
 from ..route.resonance import polling
+from ..route.osean import polling as osean_polling
 
 
 def gateway(host, port):
@@ -105,6 +106,7 @@ class Dashboard:
         self.trim_endpoint = None
         self.axiom = self.resonance = False
         self.axiom_src = None
+        self.osean_config = self.osean_feed = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.destination = None
@@ -194,6 +196,7 @@ class Dashboard:
                     raise ValueError("기존 입력 종료 중입니다. 다시 시도하세요.")
                 self.worker = None
             self.mode = "stop"
+            self.osean_feed = None
             self.crossing = None
             self.set_state(dict(status="stopped"))
 
@@ -350,6 +353,17 @@ class Dashboard:
 
             self.set_state(dict(status="stopped"))
 
+    def set_osean(self, req):
+        with self.lock:
+            if (
+                not self.osean_feed
+                or self.mode not in ("sensor", "live")
+                or req.get("session") != self.session
+                or "plan" not in req
+            ):
+                raise ValueError("현재 오씨안 연결을 확인하세요.")
+            self.osean_feed.select(req["plan"])
+
     def set_destination(self, req):
         """Direct-to is session local and cannot skip a loaded coastal plan."""
         with self.lock:
@@ -361,7 +375,7 @@ class Dashboard:
             ):
                 raise ValueError("현재 연결을 확인하세요.")
             if self.mode in ("live", "sensor") and (
-                self.resonance or self.axiom_src is not None
+                self.resonance or self.axiom_src is not None or self.osean_config
             ):
                 raise ValueError(
                     "외부 항로 사용 중입니다. 원본 장비에서 목적지를 변경하세요."
@@ -501,6 +515,10 @@ class Dashboard:
                     trim_endpoint=self.trim_endpoint,
                     navigation=Navigation(self.axiom_src) if self.axiom else None,
                 ) as receiver:
+                    if self.osean_config:
+                        self.osean_feed = stack.enter_context(
+                            osean_polling(self.osean_config)
+                        )
                     if self.resonance:
                         receiver.resonance = stack.enter_context(polling())
                     with closing(
@@ -531,12 +549,17 @@ class Dashboard:
         if getattr(timeline, "resonance", None):
             external["resonance"] = timeline.resonance()
             destination, permission = external["resonance"].get("latlon"), None
+        osean = None
+        if self.osean_feed is not None and self.mode in ("live", "sensor"):
+            destination, permission = None, None
+            osean = self.osean_feed.snapshot(timeline.anchor + time.monotonic())
         state = engine.process(
             frames,
             timeline,
             t,
             action=action,
             destination=destination,
+            osean=osean,
             chart=self.chart,
             crossing=permission is not None
             and permission[0] is destination
@@ -573,6 +596,12 @@ class Dashboard:
                     for n, camera in state["cameras"].items()
                 },
             )
+            if "osean" in record:
+                record["osean"] = {
+                    k: v
+                    for k, v in state["osean"].items()
+                    if k not in ("path", "plans")
+                }
             if "chart" in record:
                 # Keep decisions and nearby zones, not a copy of every chart
                 # polygon for every camera timestamp.
@@ -693,6 +722,7 @@ def handler(app):
                     "/destination",
                     "/propulsion",
                     "/observation",
+                    "/osean",
                     "/chart",
                     "/radar",
                     "/realtime",
@@ -729,6 +759,9 @@ def handler(app):
                     )
                 if self.path == "/chart":
                     app.set_chart(req)
+                    return self.respond(encode(dict(ok=True)))
+                if self.path == "/osean":
+                    app.set_osean(req)
                     return self.respond(encode(dict(ok=True)))
                 if self.path == "/observation":
                     app.set_observation(req)

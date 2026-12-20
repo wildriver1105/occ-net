@@ -75,6 +75,17 @@
               </select></label
             >
           </div>
+          <div id="oseanBar" hidden>
+            <div class="radarInputs">
+              <strong>오씨안</strong>
+              <span id="oseanState" role="status"></span>
+              <select id="oseanPlan" aria-label="오씨안 계획 항로" hidden></select>
+              <button type="button" id="oseanApply" hidden>항로 적용</button>
+              <button type="button" id="oseanEnd" hidden>안내 해제</button>
+            </div>
+            <div id="oseanFix"></div>
+            <span id="oseanError" class="aisAlert" role="alert"></span>
+          </div>
           <div class="routeModes" aria-label="목적지 경로 추천">
             <button
               type="button"

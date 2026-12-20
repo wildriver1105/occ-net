@@ -634,6 +634,15 @@ function chart() {
     c.lineJoin = "round";
     c.lineCap = "round";
     const focus = state.cameras?.[$("camera").value]?.plan;
+    if (state.osean?.path?.length) {
+      c.save();
+      c.beginPath();
+      c.arc(0, 0, radius, 0, 2 * Math.PI);
+      c.clip();
+      c.setLineDash([4, 5]);
+      path(c, state.osean.path.map(xy), "#85d9ff", 2);
+      c.restore();
+    }
     const reference = state.route.map(xy);
     if (state.destination) c.setLineDash([7, 6]);
     path(c, reference, "#240e20", 5);
@@ -645,7 +654,7 @@ function chart() {
     );
     c.setLineDash([]);
     const course =
-      focus?.candidate ?? (focus?.status === "unverified" || (state.chart && state.destination) ? [] : state.route);
+      focus?.candidate ?? (focus?.status === "unverified" || ((state.chart || state.osean) && state.destination) ? [] : state.route);
     if (course.length > 1) {
       const line = course.map(xy);
       path(c, line, "#ff45ae44", state.vessel.beam_m * scale);
@@ -1334,6 +1343,70 @@ function packets() {
     row.lastChild.textContent = JSON.stringify(r, null, 2);
   });
 }
+let oseanMenu = "";
+function oseanStatus(s) {
+  const o = s.osean;
+  $("oseanBar").hidden = !o;
+  $("setGoal").disabled = !!o || !!s.resonance || s.axiom?.src != null;
+  if ($("setGoal").disabled) {
+    $("goalForm").hidden = true;
+    $("setGoal").setAttribute("aria-expanded","false");
+    $("encCross").disabled = true;
+  }
+  if (!o) {
+    oseanMenu = "";
+    $("oseanError").textContent = "";
+    return;
+  }
+  const menu = $("oseanPlan");
+  const key = JSON.stringify([s.session, o.plans]);
+  if (key !== oseanMenu) {
+    oseanMenu = key;
+    menu.replaceChildren(new Option("선박에 저장된 항로 선택", ""));
+    for (const p of o.plans || []) menu.add(new Option(p.name + " · " + p.id, p.id));
+  }
+  menu.hidden = o.status !== "select";
+  $("oseanApply").hidden = menu.hidden;
+  $("oseanApply").disabled = paused || !menu.value;
+  $("oseanEnd").hidden = !o.selected;
+  $("oseanEnd").disabled = paused;
+  const status = {
+    select: o.plans?.length ? "항로 선택 대기" : "저장된 항로 없음",
+    waiting: "서버 조회 중", auth: "로그인 토큰 또는 승선 권한 확인", unavailable: "서버 연결 오류",
+    oversize: "서버 응답 용량 초과", inactive: "장비·항로 비활성 또는 항차 종료",
+    wrong_boat: "선박 또는 항로 ID 불일치", invalid: "응답 형식 확인", stale: "항로 갱신 지연",
+    stale_gps: "서버 GPS 시각 확인", no_fix: "선박 관리 화면에서 시토크 위치 전송 확인",
+    bad_fix: "위치 시각 불일치·역전", gps_mismatch: "선내 GPS와 위치 불일치",
+    no_route: "계산된 항로 없음", ready: "선내 위치·자세 대기", off_route: "계획선에서 이탈",
+    ambiguous: "현재 구간 불명확", arrived: "마지막 지점 도착",
+    active: "구간 " + o.index + "/" + (o.total - 1) + (o.intermediate ? " · 중간점" : ""),
+  };
+  const active = o.status === "active";
+  $("oseanState").className = active ? "ok" : o.selected ? "aisAlert" : "";
+  $("oseanState").textContent = [o.name, o.model, status[o.status] || o.status,
+    o.selected && !active && o.status !== "arrived" ? "추천 보류" : ""].filter(Boolean).join(" · ");
+  $("oseanFix").textContent = [
+    o.gps_status ? status[o.gps_status] : o.age_s != null
+      ? "서버 GPS " + o.latlon.map(v => fmt(v, 5) + "°").join(" / ") + " · " + fmt(o.age_s, 1) + "초 전" : "",
+    o.cloud_xte_m != null ? "서버 이탈 " + fmt(o.cloud_xte_m, 1) + " m" : "",
+    o.cloud_remaining_m != null ? "서버 잔여 " + fmt(o.cloud_remaining_m/1852, 2) + " NM" : "",
+    o.aligned_delta_m != null ? "수집 구간 최소 위치 차 " + fmt(o.aligned_delta_m, 1) + " m" : "",
+    o.xte_m != null ? "선내 GPS 이탈 " + fmt(o.xte_m, 1) + " m" : "",
+    o.remaining_m != null ? "계획 잔여 " + fmt(o.remaining_m/1852, 2) + " NM" : "",
+    active ? "하늘색 점선 · 오씨안 계획" : "",
+  ].filter(Boolean).join("  /  ");
+}
+async function chooseOsean(plan) {
+  $("oseanError").textContent = "";
+  try {
+    if (paused || !state.session) throw Error("연결 및 화면 정지 상태 확인");
+    await deviceRequest("/osean", {session:state.session,plan}, new AbortController());
+  } catch (e) { $("oseanError").textContent = e.message; }
+}
+$("oseanPlan").onchange = () => { $("oseanApply").disabled = paused || !$("oseanPlan").value; };
+$("oseanApply").onclick = () => chooseOsean($("oseanPlan").value);
+$("oseanEnd").onclick = () => chooseOsean(null);
+
 function navigationFeed({ axiom, resonance }) {
   const panel = $("navigationFeed");
   const labels = {
@@ -1380,6 +1453,7 @@ function render(s) {
   radarStatus(s.radar);
   trafficStatus(s.traffic);
   encStatus(s);
+  oseanStatus(s);
   showModes();
   const p = s.pose,
     mode = s.mode;

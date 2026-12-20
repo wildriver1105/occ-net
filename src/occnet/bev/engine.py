@@ -140,6 +140,7 @@ class Engine:
         observations=None,
         chart=None,
         crossing=False,
+        osean=None,
     ):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
@@ -152,6 +153,8 @@ class Engine:
             areas=[],
             route=[],
         )
+        if osean is not None:
+            state["osean"], follower = osean
         try:
             if hasattr(timeline, "timeline"):
                 timeline = timeline.timeline()
@@ -183,6 +186,12 @@ class Engine:
         if target > max(wind.get("level", 0), wind.get("peak_level", 0)):
             wind.update(status="learned", wind_level=wind["level"], level=target)
         route = self.route
+        if osean is not None:
+            route = destination = None
+            if follower is not None:
+                destination = follower.guide(
+                    state["osean"], origin, body, pose, timeline.cfg, t
+                )
         if destination is not None:
             state["destination"], route = direct(origin, pose.heading, destination)
         if route is not None:

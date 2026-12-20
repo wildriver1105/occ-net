@@ -1453,3 +1453,17 @@ form > .bar:last-child {
 #encPane b:nth-child(2) { color: #99afff; }
 #encPane b:nth-child(3), #encError { color: #ff9689; }
 #encPane b:nth-child(4) { color: #dda66a; }
+#oseanBar {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: #0c1c27;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#oseanBar strong, #oseanFix { color: #85d9ff; }
+#oseanBar .radarInputs { align-items: center; margin: 0; }
+#oseanBar select { min-width: 0; max-width: 100%; }
+#oseanBar button { min-height: 34px; padding: 5px 10px; }
+#oseanEnd { margin-left: auto; }
