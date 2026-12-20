@@ -223,7 +223,18 @@ def valid_end(relative, events, angles):
 
 
 def plan_sail(
-    view, ref, target, hidden, beam, length, previous, objects, heading, motion, polar
+    view,
+    ref,
+    target,
+    hidden,
+    beam,
+    length,
+    previous,
+    objects,
+    heading,
+    motion,
+    polar,
+    hazards=None,
 ):
     goal = view.local.ne(target) - ref
     distance = np.linalg.norm(goal)
@@ -301,6 +312,11 @@ def plan_sail(
         loss = {0: 0.0, 1: polar.tack_s, -1: polar.gybe_s}[event]
         if event and times[b - 1] - times[changes[0] + 1] < loss:
             continue
+        crest = 0.0
+        if hazards is not None:
+            crest = hazards.assess(ne[i, :b] + ref, beam, length)
+            if crest is None:
+                continue
         points = ne[i, a:b]
         remaining = np.linalg.norm(goal - points[-1])
         gain = distance - remaining
@@ -322,6 +338,7 @@ def plan_sail(
             + 0.45 * offset
             + 3 * change
             + max(0, risk - 1)
+            + 8 * crest / options[3]
             - gain / options[3]
         )
         if score >= cost:
@@ -353,6 +370,7 @@ def plan_sail(
             sailing=detail,
             maneuver=dict(
                 peak_yaw_dps=math.degrees(peak_rate),
+                crest_m=crest,
                 min_radius_m=float(radii.min()) if peak_rate > 1e-7 else None,
                 end_s=float(times[b - 1]),
                 start_s=float(times[a]),

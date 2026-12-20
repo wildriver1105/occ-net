@@ -210,8 +210,15 @@ TEST_POLAR = Polar(
 
 class Calculation:
     def __init__(
-        self, first, destination, scenario=Scenario(), polar=None, material_model=None
+        self,
+        first,
+        destination,
+        scenario=Scenario(),
+        polar=None,
+        material_model=None,
+        occupancy=None,
     ):
+        self.occupancy = occupancy
         self.polar = polar
         self.sail_track = WaterTrack()
         self.scenario = scenario
@@ -221,7 +228,7 @@ class Calculation:
         self.surface = SurfaceTracker(material_model)
         self.track = WaterTrack()
 
-    def update(self, i, reading, im, maps, buoys):
+    def update(self, i, reading, im, maps, buoys, measurement=None):
         view = reading.view
         _, hidden = self.tracker.update(maps, reading.utc_us / 1e6, im)
         if reading.occlusion is not None:
@@ -253,6 +260,11 @@ class Calculation:
             detour=False,
             method=info["status"],
         )
+        hazards = None
+        if self.occupancy is not None:
+            hazards, info["occupancy"] = self.occupancy.update(
+                reading, im, maps, hidden, measurement
+            )
         motion = None
         if reading.ground_ne is not None and self.scenario is not None:
             motion = self.scenario.at(reading)
@@ -261,6 +273,7 @@ class Calculation:
             )
         if self.polar is not None:
             info["sail"] = dict(method=info["status"], pixels=[])
+        sail = None
         if route is not None:
             uv = view.project(np.array([[*target, 0.0]]))[0]
             if np.isfinite(uv).all():
@@ -285,6 +298,7 @@ class Calculation:
                     clusters=surface.get("clusters", ()),
                     heading=reading.pose.heading,
                     motion=motion,
+                    hazards=hazards,
                 )
                 info["method"] = self.track.method
                 if self.polar is not None:
@@ -300,6 +314,7 @@ class Calculation:
                         clusters=surface.get("clusters", ()),
                         heading=reading.pose.heading,
                         motion=motion,
+                        hazards=hazards,
                         polar=self.polar,
                     )
                     info["sail"]["method"] = self.sail_track.method
@@ -323,6 +338,14 @@ class Calculation:
                     side=path.get("side"),
                     maneuver=path.get("maneuver"),
                 )
+            if self.occupancy is not None:
+                angle = np.radians(reading.pose.heading)
+                axes = np.stack((unit(angle), unit(angle + np.pi / 2)))
+                for mode, result in (("power", path), ("sail", sail)):
+                    if result:
+                        info["occupancy"][mode] = (
+                            np.rint(result["ne"] @ axes.T * 100).astype(int).tolist()
+                        )
             straight_conflicts(view, target, labels)
         info["conflicts"] = np.bincount(
             labels[labels >= CONFLICT] - CONFLICT, minlength=8

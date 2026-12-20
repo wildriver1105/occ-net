@@ -312,6 +312,16 @@
 
               <button id="rtRun">실행</button>
             </div>
+            <section class="rtOccupancy">
+              <canvas id="rtField" width="560" height="320" hidden
+                aria-label="선수 기준 14미터 이내 스테레오 점유 지도"></canvas>
+              <div>
+                <strong>3D 점유 추정 · 시험용</strong>
+                <div id="rtOccupancy">좌우 영상 대기</div>
+                <small>청록은 수면, 주황은 파봉, 빨강은 물체, 회색은 검토 중입니다.
+                  빈 곳은 미관측 영역입니다.</small>
+              </div>
+            </section>
           </div>
           <aside>
             <strong id="rtStatus" role="status"></strong>

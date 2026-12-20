@@ -228,7 +228,19 @@ def sweep(uv, layer, priority, scale, stride):
     return last + 1, risk
 
 
-def plan(view, ref, target, hidden, beam, length, previous, objects, heading, motion):
+def plan(
+    view,
+    ref,
+    target,
+    hidden,
+    beam,
+    length,
+    previous,
+    objects,
+    heading,
+    motion,
+    hazards=None,
+):
     """Only return a new trajectory satisfying the configured motion model."""
     goal = view.local.ne(target) - ref
     distance = np.linalg.norm(goal)
@@ -285,6 +297,11 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
             or times[b - 1] <= motion.limits.delay_s
         ):
             continue
+        crest = 0.0
+        if hazards is not None:
+            crest = hazards.assess(ne[i, :b] + ref, beam, length)
+            if crest is None:
+                continue
         points = ne[i, a:b]
         lateral = points @ side
         # A short clear prefix is not a clear course. Require the simulated
@@ -292,6 +309,7 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
         if (
             i == direct
             and risk <= 1
+            and not crest
             and b == last[i]
             and b < len(times)
             and progress[i, b] > end
@@ -318,6 +336,7 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
             - 0.65 * offset
             - min(6.0, 10 * max(0, change - 0.05) ** 2)
             - 0.32 * max(0, risk - 1)
+            - 8 * crest
             - 0.5 * turn
             - 0.02 * abs(COURSE_OFFSETS[i])
         )
@@ -337,6 +356,7 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
             maneuver=dict(
                 course_bias_deg=COURSE_OFFSETS[i],
                 peak_yaw_dps=math.degrees(peak_rate),
+                crest_m=crest,
                 min_radius_m=speed / peak_rate if peak_rate > 1e-7 else None,
                 end_s=float(times[b - 1]),
                 start_s=float(times[a]),

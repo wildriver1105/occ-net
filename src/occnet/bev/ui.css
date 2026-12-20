@@ -1265,3 +1265,28 @@ form > .bar:last-child {
   font-size: 14px;
   line-height: 1.6;
 }
+.rtOccupancy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  background: #091922;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.rtOccupancy > div {
+  flex: 1 1 230px;
+}
+.rtOccupancy small {
+  color: var(--muted);
+}
+#rtField {
+  width: min(280px, 100%);
+  background: #06131b;
+  border-radius: 6px;
+}
+#rtOccupancy {
+  white-space: pre-line;
+}

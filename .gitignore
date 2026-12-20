@@ -15,6 +15,7 @@ data/calib/
 data/calib-builtin/
 data/sessions/
 *.npz
+!src/occnet/bev/occupancy_v1.npz
 *.ply
 *.rrd
 

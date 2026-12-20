@@ -275,6 +275,7 @@ class WaterTrack:
         heading=None,
         motion=None,
         polar=None,
+        hazards=None,
     ):
         if (
             self.time is None
@@ -299,6 +300,7 @@ class WaterTrack:
                     heading,
                     motion,
                     polar,
+                    hazards,
                 )
         elif motion is not None:
             path, self.method = plan(
@@ -312,6 +314,7 @@ class WaterTrack:
                 objects,
                 heading,
                 motion,
+                hazards,
             )
         else:
             path = water_path(view, ref, target, hidden, beam, length, self.previous)

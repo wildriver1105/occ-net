@@ -262,7 +262,60 @@ const realtime = (() => {
       list.append("외 " + (objects.length - 3) + "건 · 영상 선택");
   }
   const enabled = (id) => by(id).getAttribute("aria-pressed") === "true";
+  function occupancy(o) {
+    const canvas = by("Field"), el = by("Occupancy");
+    canvas.hidden = o?.status !== "ok";
+    if (canvas.hidden) {
+      el.textContent = o?.status === "unknown"
+        ? "유효한 깊이 부족 · 영상만 사용"
+        : "동기화된 좌우 영상 없음 · 영상만 사용";
+      return;
+    }
+    const g = canvas.getContext("2d");
+    g.clearRect(0, 0, 560, 320);
+    g.save();
+    g.translate(280, 292);
+    const palette = ["", "#ffbb50", "#ff606e", "#e0eaf0", "#e0eaf0"];
+    for (const [f, r, z, type] of o.cells) {
+      g.fillStyle = palette[type] || (z >= 5 ? "#5edcd6" : z < 0 ? "#1f617e" : "#278fa6");
+      g.fillRect(r / 5 - 3, -f / 5 - 3, 6, 6);
+    }
+    g.font = "18px sans-serif";
+    g.fillStyle = "#d2e7f3";
+    g.strokeStyle = "#cae7ff66";
+    for (const m of [5, 10, 14]) {
+      g.beginPath();
+      g.arc(0, 0, m * 20, -Math.PI, 0);
+      g.stroke();
+      g.fillText(m + " m", -269, 19 - m * 20);
+    }
+    for (const [key, path, tone] of [
+      ["Path", o.power, "#ff67b6"], ["Sail", o.sail, "#65ffe5"],
+    ]) {
+      if (!enabled(key) || !path?.length) continue;
+      g.setLineDash(key === "Sail" ? [11, 7] : []);
+      g.beginPath();
+      for (const [f, r] of path) g.lineTo(r / 5, -f / 5);
+      g.strokeStyle = "#06131b";
+      g.lineWidth = 7;
+      g.stroke();
+      g.strokeStyle = tone;
+      g.lineWidth = 4;
+      g.stroke();
+    }
+    g.fillText("▲", -9, 6);
+    g.restore();
+    const describe = (label, obj) => obj
+      ? label + " " + fixed(obj.distance_m) + " m · 높이 " + fixed(obj.height_m, 2) + " m"
+      : label + " 미검출";
+    el.textContent = [
+      "선수 위 · 수면 " + o.water_cells + "칸 · " + fixed(o.ms) + " ms",
+      describe("물체", o.nearest_solid) + "  /  " + describe("파봉", o.nearest_crest),
+      o.relative ? "주변 수면 기준" : "설정 수면 기준 · 관측 부족",
+    ].join("\n");
+  }
   function routeText(r) {
+    occupancy(r.occupancy);
     const route =
       r.status === "arrived"
         ? "도착 반경 안"
@@ -605,6 +658,8 @@ ${frozen ? "표시 추정" : "최근 표시 추정"} ${d ? fixed(d.delay) + " ms
     stop();
     const current = (request = new AbortController());
     ctx.clearRect(0, 0, view.width, view.height);
+    by("Field").hidden = true;
+    by("Occupancy").textContent = "좌우 영상 대기";
     report = meta = null;
     display = [];
     freeze(false);

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from ..farms.mapper import encode
+from .occupancy import StereoReplay
 from .canoe import (
     CAM_SHA,
     MORNING_SHA,
@@ -90,15 +91,17 @@ def predict(executor, scene, detector, im):
     return maps, contacts.result()
 
 
-def infer(frames, results, stop, executor, scene, detector):
+def infer(frames, results, stop, executor, scene, detector, stereo=None):
     """Start the next inference while the previous route is drawn and sent."""
     try:
         for item in frames:
             if stop.is_set():
                 break
             taken = time.monotonic()
+            pair = executor.submit(stereo.measure, item[1], item[2]) if stereo else None
             maps, buoys = predict(executor, scene, detector, item[2])
-            results.put((*item, taken, maps, buoys, time.monotonic()))
+            measurement = pair.result() if pair else None
+            results.put((*item, taken, maps, buoys, time.monotonic(), measurement))
     except Exception as exc:
         results.finish(exc)
     else:
@@ -158,6 +161,11 @@ def summary(rows, total, elapsed):
         fps=round(len(rows) / elapsed, 2),
         elapsed_s=round(elapsed, 3),
         timing=stats,
+        occupancy_frames=sum(
+            r.get("occupancy", {}).get("status") == "ok" for r in rows
+        ),
+        crest_frames=sum(bool(r.get("occupancy", {}).get("crest_cells")) for r in rows),
+        solid_frames=sum(bool(r.get("occupancy", {}).get("solid_cells")) for r in rows),
         routes=sum(bool(r["pixels"]) for r in rows),
         detours=sum(r["detour"] for r in rows),
         replans=sum(r.get("method") == "replan" for r in rows),
@@ -180,6 +188,9 @@ def summary(rows, total, elapsed):
 
 class Replay:
     def __init__(self, folder, model, out, material_model=None):
+        self.stereo = folder / "stereo"
+        if not (self.stereo / "T_cam_left_cam_right.txt").is_file():
+            self.stereo = None
         self.video = folder / "cam.mp4"
         with self.video.open("rb") as fp:
             digest = hashlib.sha256()
@@ -208,7 +219,7 @@ class Replay:
         try:
             if not enabled():
                 raise ValueError("시연 또는 정지 모드에서만 실행할 수 있습니다.")
-            with ThreadPoolExecutor(max_workers=1) as executor:
+            with ThreadPoolExecutor(max_workers=2) as executor:
                 yield from self.run(executor, enabled, wind_from_deg)
         except (ImportError, RuntimeError, OSError, cv2.error) as exc:
             raise ValueError(f"실시간 시험 실패 · {exc}") from exc
@@ -233,6 +244,7 @@ class Replay:
             Scenario(wind_from_deg=wind_from_deg),
             TEST_POLAR,
             self.material_model,
+            StereoReplay(self.stereo) if self.stereo else None,
         )
         folder = self.out / datetime.now().strftime("canoe-%Y%m%d-%H%M%S-%f")
         folder.mkdir(parents=True)
@@ -245,6 +257,7 @@ class Replay:
             recording=self.video.name,
             sha256=self.sha,
             sequence=self.sequence,
+            occupancy_model="stereo-synthetic-v1" if self.stereo else None,
             material_model="siglip" if self.material_model else None,
             destination=last.position,
             input_hz=round(
@@ -265,7 +278,7 @@ class Replay:
         )
         worker = threading.Thread(
             target=infer,
-            args=(frames, results, stop, executor, scene, detector),
+            args=(frames, results, stop, executor, scene, detector, calc.occupancy),
             daemon=True,
         )
         worker.start()
@@ -283,11 +296,12 @@ class Replay:
                     maps,
                     buoys,
                     inferred,
+                    measurement,
                 ) in results:
                     if not enabled():
                         raise ValueError("입력 모드 변경으로 시험을 종료했습니다.")
                     planning = time.monotonic()
-                    info, labels = calc.update(i, reading, im, maps, buoys)
+                    info, labels = calc.update(i, reading, im, maps, buoys, measurement)
                     planned = time.monotonic()
                     image = pack(
                         ".jpg",
