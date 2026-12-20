@@ -17,6 +17,7 @@ import yaml
 
 from . import demo, devices
 from .profile import Profile
+from .chart import Chart
 from .colregs import observation, OBS_TTL
 from .engine import Engine
 from .signalk import Receiver as RadarReceiver
@@ -109,6 +110,8 @@ class Dashboard:
         self.canoe_alt = None
         self.propulsion = ("power",)
         self.observations = {}
+        self.chart = None
+        self.crossing = None
         self.trial = None
         self.clips = {}
         self.stop = threading.Event()
@@ -181,6 +184,7 @@ class Dashboard:
                     raise ValueError("기존 입력 종료 중입니다. 다시 시도하세요.")
                 self.worker = None
             self.mode = "stop"
+            self.crossing = None
             self.set_state(dict(status="stopped"))
 
     def control(self, req):
@@ -305,6 +309,36 @@ class Dashboard:
                 current[key] = observation(req, t)
             self.observations = current
 
+    def set_chart(self, req):
+        with self.lock:
+            if "crossing" in req:
+                if (
+                    not self.chart
+                    or not self.destination
+                    or req.get("session") != self.session
+                    or self.mode == "stop"
+                ):
+                    raise ValueError("현재 항차의 해도와 목적지를 확인하세요.")
+                self.crossing = (
+                    (self.destination, time.monotonic() + 120)
+                    if req["crossing"] is True
+                    else None
+                )
+                return
+            if self.mode != "stop":
+                raise ValueError("입력 연결을 중지한 뒤 해도를 변경하세요.")
+            self.chart = None if req.get("clear") is True else Chart(req["data"])
+            self.crossing = None
+
+    def chart_snapshot(self):
+        snapshot = self.snapshot()
+        if self.chart is not None:
+            state = json.loads(snapshot)
+            if "chart" not in state:
+                state["chart"] = dict(source=self.chart.source, status="waiting")
+                return encode(state)
+        return snapshot
+
     def set_destination(self, req):
         """Direct-to is session local and cannot skip a loaded coastal plan."""
         with self.lock:
@@ -316,6 +350,7 @@ class Dashboard:
             ):
                 raise ValueError("현재 연결을 확인하세요.")
             if req.get("clear") is True:
+                self.crossing = None
                 self.destination = None
                 return
             if self.route is not None and self.mode != "demo":
@@ -328,6 +363,7 @@ class Dashboard:
             report, _ = direct(Local(*state["center"]), 0, goal)
             if report["status"] == "out_of_range":
                 raise ValueError("20 km 이내의 목적지를 지정하세요.")
+            self.crossing = None
             self.destination = goal
 
     def reef_action(self, req):
@@ -463,12 +499,17 @@ class Dashboard:
             action = None
         feed = self.radar.feed if self.mode in ("live", "sensor") else None
         scan = feed.active() if feed else None
+        destination, permission = self.destination, self.crossing
         state = engine.process(
             frames,
             timeline,
             t,
             action=action,
-            destination=self.destination,
+            destination=destination,
+            chart=self.chart,
+            crossing=permission is not None
+            and permission[0] is destination
+            and time.monotonic() < permission[1],
             propulsion=self.propulsion,
             observations=self.observations,
             radar=scan,
@@ -554,7 +595,7 @@ def handler(app):
             if self.path in app.clips:
                 return self.clip(app.clips[self.path])
             if self.path == "/state":
-                return self.respond(app.radar.decorate(app.snapshot()))
+                return self.respond(app.radar.decorate(app.chart_snapshot()))
             if self.path == "/info":
                 return self.respond(encode(app.info()))
             files = {
@@ -614,6 +655,7 @@ def handler(app):
                     "/destination",
                     "/propulsion",
                     "/observation",
+                    "/chart",
                     "/radar",
                     "/realtime",
                 )
@@ -623,7 +665,7 @@ def handler(app):
                 return self.send_error(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length < 65536:
+                if not 0 < length < (16 * 1024**2 if self.path == "/chart" else 65536):
                     raise ValueError("Invalid settings size")
                 req = json.loads(self.rfile.read(length))
                 if not isinstance(req, dict):
@@ -647,6 +689,9 @@ def handler(app):
                             req.get("wind_from_deg", 270),
                         )
                     )
+                if self.path == "/chart":
+                    app.set_chart(req)
+                    return self.respond(encode(dict(ok=True)))
                 if self.path == "/observation":
                     app.set_observation(req)
                     return self.respond(encode(dict(ok=True)))

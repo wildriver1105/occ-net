@@ -236,6 +236,7 @@ def plan_sail(
     polar,
     hazards=None,
     traffic=None,
+    chart=None,
 ):
     goal = view.local.ne(target) - ref
     distance = np.linalg.norm(goal)
@@ -287,6 +288,7 @@ def plan_sail(
     events = crossings(yaw, wind)
     relative = wrap(yaw - wind)
     blocked = False
+    chart_blocked = False
     best, cost = None, math.inf
     for i, (a, b) in enumerate(zip(starts, last)):
         a = visible_start(uv[i], a, b, layer, scale)
@@ -329,6 +331,12 @@ def plan_sail(
                 blocked = True
                 continue
             penalty, encounter = check
+        if chart is not None:
+            chart_cost = chart.assess(ne[i, :b], yaw[i, :b], goal, "sail", times[:b])
+            if chart_cost is None:
+                chart_blocked = True
+                continue
+            penalty += chart_cost
         points = ne[i, a:b]
         remaining = np.linalg.norm(goal - points[-1])
         gain = distance - remaining
@@ -391,6 +399,8 @@ def plan_sail(
         )
     if best is None and blocked and "sail" in traffic.refused:
         return None, "colregs_hold"
+    if best is None and chart_blocked:
+        return None, "chart_hold"
     if best is not None:
         i, a = winner
         best["guide"] = bow_guide(

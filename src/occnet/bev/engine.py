@@ -138,6 +138,8 @@ class Engine:
         propulsion=("power",),
         radar=None,
         observations=None,
+        chart=None,
+        crossing=False,
     ):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
@@ -196,6 +198,11 @@ class Engine:
         self.watch.evaluate(
             traffic, t, pose.heading, timeline, observations, commit=False
         )
+        window = None
+        if chart is not None:
+            window = chart.local(origin, vessel, crossing)
+            window.protect(traffic)
+            state["chart"] = window.report(body)
         state["traffic"] = traffic.report(body)
         cells = {}
         for frame in frames:
@@ -384,6 +391,10 @@ class Engine:
                 _, active = direct(exposure_origin, at.heading, destination)
             sail_mask = None
             if active is not None and destination is not None and hidden is not None:
+                chart_at = window
+                if chart is not None and frame.time != t:
+                    chart_at = chart.local(exposure_origin, vessel, crossing)
+                    chart_at.protect(traffic_at)
                 motion = None
                 hold = None
                 if item["visibility"] != "ok":
@@ -416,8 +427,13 @@ class Engine:
                         polar=polar,
                         hazards=hazards,
                         traffic=traffic_at if traffic_at.ships else None,
+                        chart=chart_at,
                     )
                     result = dict(status="unverified", method=tracks[name].method)
+                    if result["method"] == "chart_hold":
+                        result["chart_reason"] = chart_at.refused[
+                            "sail" if polar else "power"
+                        ]
                     if path is not None:
                         local = origin.ne(view.local.origin) + path["ne"]
                         result.update(
@@ -487,7 +503,9 @@ class Engine:
                     mask = np.zeros(image.shape[:2], np.uint8)
                     plan = dict(status="unverified", method="disabled")
                 elif (
-                    destination is not None and active is not None and traffic_at.ships
+                    destination is not None
+                    and active is not None
+                    and (traffic_at.ships or chart is not None)
                 ):
                     # A destination reference without a scene has no timed sweep.
                     mask = np.zeros(image.shape[:2], np.uint8)

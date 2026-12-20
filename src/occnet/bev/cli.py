@@ -27,6 +27,12 @@ def dashboard(
         None, help="First exposure timestamp in sensor log time"
     ),
     route: Path | None = typer.Option(None, exists=True, dir_okay=False),
+    enc: Path | None = typer.Option(
+        None,
+        exists=True,
+        dir_okay=False,
+        help="S-57 .000 or normalized routing GeoJSON",
+    ),
     rail_model: Path | None = typer.Option(
         None,
         exists=True,
@@ -97,6 +103,11 @@ def dashboard(
         if voyage_id is not None and (not voyage_id.strip() or videos):
             raise ValueError("Use a non-empty --voyage-id with live input only")
         app = Dashboard(profile, out, videos, log, start, route, landmarks, voyage_id)
+        if enc:
+            from .chart import Chart
+            from .enc import load
+
+            app.chart = Chart(load(enc))
         app.rail_model = rail_model
         if debris_model:
             if not rail_model:

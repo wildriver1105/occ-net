@@ -262,6 +262,7 @@ def plan(
     motion,
     hazards=None,
     traffic=None,
+    chart=None,
 ):
     """Only return a new trajectory satisfying the configured motion model."""
     goal = view.local.ne(target) - ref
@@ -286,7 +287,7 @@ def plan(
     axis = goal / distance
     side = np.array([-axis[1], axis[0]])
     offsets = COURSE_OFFSETS
-    if traffic is not None:
+    if traffic is not None or chart is not None:
         offsets += tuple(x for x in COURSE_OFFSETS if x)
     ne, yaw, rate, times = trajectories(heading, goal, motion, end, offsets)
     progress = ne @ axis
@@ -302,6 +303,7 @@ def plan(
     prior = view.local.ne(previous) - ref if previous is not None else None
     stride = max(1, int(0.65 / (times[1] * speed)))
     blocked = False
+    chart_blocked = False
     best, score = None, -math.inf
     # Check the destination course before biased alternatives.
     # This still simulates yaw, reaction time, wind and current.
@@ -338,6 +340,12 @@ def plan(
                 blocked = True
                 continue
             penalty, encounter = check
+        if chart is not None:
+            chart_cost = chart.assess(ne[i, :b], yaw[i, :b], goal, "power", times[:b])
+            if chart_cost is None:
+                chart_blocked = True
+                continue
+            penalty += chart_cost
         points = ne[i, a:b]
         lateral = points @ side
         # A short clear prefix is not a clear course. Require the simulated
@@ -406,6 +414,8 @@ def plan(
             break
     if best is None and blocked and "power" in traffic.refused:
         return None, "colregs_hold"
+    if best is None and chart_blocked:
+        return None, "chart_hold"
     if best is not None:
         i, a = winner
         best["guide"] = bow_guide(

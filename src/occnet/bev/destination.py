@@ -277,6 +277,7 @@ class WaterTrack:
         polar=None,
         hazards=None,
         traffic=None,
+        chart=None,
     ):
         if (
             self.time is None
@@ -303,6 +304,7 @@ class WaterTrack:
                     polar,
                     hazards,
                     traffic,
+                    chart,
                 )
         elif motion is not None:
             path, self.method = plan(
@@ -318,7 +320,10 @@ class WaterTrack:
                 motion,
                 hazards,
                 traffic,
+                chart,
             )
+        elif chart is not None:
+            path, self.method = None, "missing_motion"
         elif traffic is not None and any(
             s.info["alert"] or s.info["range_m"] <= s.radius + view.limit
             for s in traffic.ships
