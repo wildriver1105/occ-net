@@ -22,6 +22,7 @@ from occnet.bev.server import Dashboard
 from occnet.cli import app
 from occnet.route.navigation import Local, Timeline
 from occnet.route.osean import Config, Feed, Hold, gps, request
+from occnet.route.osean_lan import Underway, overlay
 
 ORIGIN = Local(35, 129)
 
@@ -158,6 +159,39 @@ class OseanTests(unittest.TestCase):
         payload = json.dumps(state, allow_nan=False)
         self.assertNotIn("test-credential", payload)
         return state
+
+    def test_recording_phone_replaces_the_plan_and_rechecks_local_gps(self):
+        self.feed = Underway("boat")
+        row = dict(
+            boat="boat",
+            time=self.t,
+            lat=35,
+            lon=129,
+            recording=True,
+            version=1,
+            route=dict(model="wind", points=[pos(0), pos(100), pos(100, 90)]),
+        )
+        self.feed.accept(row, self.t)
+        state = self.drive(video=True)
+        self.assertEqual(state["destination"]["latlon"], pos(100))
+        self.assertEqual(state["osean"]["status"], "active")
+        state["cameras"]["bow"]["lens"] = "calibrated"
+        self.assertEqual(
+            {p["mode"] for p in overlay(state)["paths"]}, {"power", "sail"}
+        )
+        self.feed.accept(
+            dict(
+                row,
+                version=2,
+                time=self.t,
+                route=dict(model="new", points=[pos(0), pos(80)]),
+            ),
+            self.t,
+        )
+        self.assertEqual(self.drive()["destination"]["latlon"], pos(80))
+        state = self.drive(80)
+        self.assertEqual(state["osean"]["status"], "gps_mismatch")
+        self.assertNotIn("destination", state)
 
     def test_fix_and_both_planners_turn_at_next_waypoint(self):
         self.feed.refresh()

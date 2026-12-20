@@ -172,7 +172,12 @@ class Plan:
             chosen = min(
                 primary, key=lambda r: number(r["summary"].get("hours") or 1e9)
             )
-        path = chosen["path"]
+        return cls.from_path(
+            key, str(data.get("name") or key), str(model_key(chosen)), chosen["path"]
+        )
+
+    @classmethod
+    def from_path(cls, key, name, model, path):
         lats, lons = path["lat"], path["lon"]
         if (
             not isinstance(lats, list)
@@ -192,8 +197,8 @@ class Plan:
             raise Hold("invalid")
         return cls(
             key,
-            str(data.get("name") or key)[:90],
-            str(model_key(chosen))[:48],
+            name[:90],
+            model[:48],
             tuple(pts),
         )
 
@@ -468,6 +473,10 @@ class Follower:
             limit = max(30, 2 * cfg.gps_noise_m) + cfg.max_speed_mps * (
                 abs(t - stamp) + 15
             )
+        if info.get("source") == "app":
+            # The phone sends the fix timestamp itself, without a cloud sampling delay.
+            mismatch = info["gps_delta_m"]
+            limit = max(30, 2 * cfg.gps_noise_m) + cfg.max_speed_mps * abs(t - stamp)
         if mismatch > limit:
             info["status"] = "gps_mismatch"
             return None

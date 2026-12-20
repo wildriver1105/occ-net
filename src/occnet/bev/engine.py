@@ -384,6 +384,10 @@ class Engine:
                         2,
                     )
             positioned = project_contacts(view, hits, self.limits)
+            if osean is not None and item.get("visibility") == "ok" and positioned:
+                # Projected buoy contacts constrain the same swept hull as radar.
+                buoy_ne = view.local.ne(ecef([[h["lat"], h["lon"]] for h in positioned]))
+                hazards = Hazards.fuse(hazards, buoy_ne)
             if layer is not None:
                 # Register to one common hull-centred map, then move the
                 # fused columns into this camera's GNSS tangent plane.

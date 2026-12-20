@@ -107,7 +107,7 @@ class Dashboard:
         self.trim_endpoint = None
         self.axiom = self.resonance = False
         self.axiom_src = None
-        self.osean_config = self.osean_feed = None
+        self.osean_config = self.osean_feed = self.underway = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.destination = None
@@ -197,6 +197,8 @@ class Dashboard:
                     raise ValueError("기존 입력 종료 중입니다. 다시 시도하세요.")
                 self.worker = None
             self.mode = "stop"
+            if self.underway is not None:
+                self.underway.clear_guidance()
             self.osean_feed = None
             self.crossing = None
             self.set_state(dict(status="stopped"))
@@ -357,7 +359,8 @@ class Dashboard:
     def set_osean(self, req):
         with self.lock:
             if (
-                not self.osean_feed
+                self.underway is not None
+                or not self.osean_feed
                 or self.mode not in ("sensor", "live")
                 or req.get("session") != self.session
                 or "plan" not in req
@@ -516,7 +519,9 @@ class Dashboard:
                     trim_endpoint=self.trim_endpoint,
                     navigation=Navigation(self.axiom_src) if self.axiom else None,
                 ) as receiver:
-                    if self.osean_config:
+                    if self.underway is not None:
+                        self.osean_feed = self.underway
+                    elif self.osean_config:
                         self.osean_feed = stack.enter_context(
                             osean_polling(self.osean_config)
                         )
@@ -569,6 +574,8 @@ class Dashboard:
             observations=self.observations,
             radar=scan,
         )
+        if self.underway is not None and osean is not None and self.mode == "live":
+            self.underway.observe(state)
         state.update(external)
         if scan:
             state.update(

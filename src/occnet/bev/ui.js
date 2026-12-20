@@ -1368,14 +1368,14 @@ function oseanStatus(s) {
   menu.hidden = o.status !== "select";
   $("oseanApply").hidden = menu.hidden;
   $("oseanApply").disabled = paused || !menu.value;
-  $("oseanEnd").hidden = !o.selected;
+  $("oseanEnd").hidden = !o.selected || o.source === "app";
   $("oseanEnd").disabled = paused;
   const status = {
     select: o.plans?.length ? "항로 선택 대기" : "저장된 항로 없음",
-    waiting: "서버 조회 중", auth: "로그인 토큰 또는 승선 권한 확인", unavailable: "서버 연결 오류",
+    waiting: o.source === "app" ? "항해 중 앱 연결 대기" : "서버 조회 중", auth: "로그인 토큰 또는 승선 권한 확인", unavailable: "서버 연결 오류",
     oversize: "서버 응답 용량 초과", inactive: "장비·항로 비활성 또는 항차 종료",
     wrong_boat: "선박 또는 항로 ID 불일치", invalid: "응답 형식 확인", stale: "항로 갱신 지연",
-    stale_gps: "서버 GPS 시각 확인", no_fix: "선박 관리 화면에서 시토크 위치 전송 확인",
+    stale_gps: "GPS 시각 확인", no_fix: "선박 관리 화면에서 시토크 위치 전송 확인",
     bad_fix: "위치 시각 불일치·역전", gps_mismatch: "선내 GPS와 위치 불일치",
     no_route: "계산된 항로 없음", ready: "선내 위치·자세 대기", off_route: "계획선에서 이탈",
     ambiguous: "현재 구간 불명확", arrived: "마지막 지점 도착",
@@ -1387,9 +1387,11 @@ function oseanStatus(s) {
     o.selected && !active && o.status !== "arrived" ? "추천 보류" : ""].filter(Boolean).join(" · ");
   $("oseanFix").textContent = [
     o.gps_status ? status[o.gps_status] : o.age_s != null
-      ? "서버 GPS " + o.latlon.map(v => fmt(v, 5) + "°").join(" / ") + " · " + fmt(o.age_s, 1) + "초 전" : "",
-    o.cloud_xte_m != null ? "서버 이탈 " + fmt(o.cloud_xte_m, 1) + " m" : "",
-    o.cloud_remaining_m != null ? "서버 잔여 " + fmt(o.cloud_remaining_m/1852, 2) + " NM" : "",
+      ? (o.source === "app" ? "앱 GPS " : "서버 GPS ") + o.latlon.map(v => fmt(v, 5) + "°").join(" / ") + " · " + fmt(o.age_s, 1) + "초 전" : "",
+    o.sog_kn != null ? "앱 SOG " + fmt(o.sog_kn, 1) + " kn" : "",
+    o.cog_deg != null ? "앱 COG " + fmt(o.cog_deg, 1) + "°" : "",
+    o.cloud_xte_m != null ? (o.source === "app" ? "앱 이탈 " : "서버 이탈 ") + fmt(o.cloud_xte_m, 1) + " m" : "",
+    o.cloud_remaining_m != null ? (o.source === "app" ? "앱 잔여 " : "서버 잔여 ") + fmt(o.cloud_remaining_m/1852, 2) + " NM" : "",
     o.aligned_delta_m != null ? "수집 구간 최소 위치 차 " + fmt(o.aligned_delta_m, 1) + " m" : "",
     o.xte_m != null ? "선내 GPS 이탈 " + fmt(o.xte_m, 1) + " m" : "",
     o.remaining_m != null ? "계획 잔여 " + fmt(o.remaining_m/1852, 2) + " NM" : "",

@@ -24,6 +24,10 @@ def dashboard(
     resonance: bool = typer.Option(
         False, "--resonance", help="Use local Resonance current waypoint for display"
     ),
+    osean_lan: str | None = typer.Option(
+        None,
+        help="Private IPv4 to pair an Osean Underway phone over TLS (requires --osean-link)",
+    ),
     osean_device: str | None = typer.Option(
         None, help="Osean display device ID (not the device key)"
     ),
@@ -98,6 +102,7 @@ def dashboard(
     ),
 ):
     """Open a local BEV monitor. Wait for input unless a sensor or recording is specified."""
+    from contextlib import ExitStack
     from http.server import ThreadingHTTPServer
     import cv2
     import yaml
@@ -112,6 +117,12 @@ def dashboard(
             path = Path("configs/vessel.yaml")
         profile = Profile.load(path)
 
+        if osean_lan is not None and (
+            not osean_link or osean_plan is not None or osean_token_file
+        ):
+            raise ValueError(
+                "--osean-lan requires --osean-link without a cloud plan or token"
+            )
         if osean_device is not None and osean_link:
             raise ValueError("Choose --osean-device or --osean-link")
         osean = None
@@ -178,7 +189,17 @@ def dashboard(
             app.load_trial(visual_trial)
         if trim_host:
             app.trim_endpoint = gateway(trim_host, trim_port)
-        with ThreadingHTTPServer(("127.0.0.1", port), handler(app)) as http:
+        with ExitStack() as stack:
+            http = stack.enter_context(
+                ThreadingHTTPServer(("127.0.0.1", port), handler(app))
+            )
+            if osean_lan is not None:
+                from ..route.osean_lan import PORT, Underway, serve
+
+                address, _ = gateway(osean_lan, PORT)
+                app.underway = Underway(osean.boat)
+                qr, _ = stack.enter_context(serve(app.underway, address, out))
+                typer.echo(f"오씨안 항해 중 연결 QR (공유 금지)  {qr.resolve()}")
             try:
                 app.control(
                     dict(
