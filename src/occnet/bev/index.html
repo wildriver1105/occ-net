@@ -166,7 +166,39 @@
           <div class="aisBar">
             <label><input id="showAIS" type="checkbox" checked /> AIS</label>
             <span id="aisStatus">선박 신호 대기</span>
+            <button id="watchOpen" type="button" aria-expanded="false" aria-controls="watchForm">COLREGs 관측</button>
+            <div id="watchAlert" hidden></div>
           </div>
+          <form id="watchForm" hidden>
+            <div class="watchGrid">
+              <label>상대선 MMSI<select id="watchShip" required></select></label>
+              <label>조우 상황<select name="sight">
+                <option value="unknown">시인 미확인</option>
+                <option value="visual">상호 시인 · 일반 해역</option>
+                <option value="restricted">제한 시계 · 미시인</option>
+                <option value="special">협수로·통항분리 등 별도 판단</option>
+              </select></label>
+              <label>상대선 항행 상태<select name="kind">
+                <option value="auto">AIS 보고 사용</option>
+                <option value="power">동력선</option><option value="sail">범선</option>
+                <option value="nuc">조종불능선</option><option value="ram">조종제한선</option>
+                <option value="fishing">어로에 종사 중</option><option value="draught">흘수제약 신호 확인</option>
+                <option value="anchor">정박</option><option value="moored">계류</option><option value="aground">좌초</option>
+              </select></label>
+              <label>자선 바람 받는 쪽<select name="own_tack">
+                <option value="unknown">미확인 · 풍향 추정</option><option value="port">좌현</option><option value="starboard">우현</option>
+              </select></label>
+              <label>상대선 바람 받는 쪽<select name="target_tack">
+                <option value="unknown">미확인</option><option value="port">좌현</option><option value="starboard">우현</option>
+              </select></label>
+            </div>
+            <label><input type="checkbox" name="inaction" /> 상호 시인 중 상대 피항선의 적절한 조치가 없음을 확인</label>
+            <label><input type="checkbox" name="emergency" /> 피항선 단독으로 충돌을 피할 수 없음을 확인 · 17조 (b)</label>
+            <p>각 모드로 항해한다고 가정한 판단입니다. 기관으로 추진 중이면 기주를 확인하세요. 관측은 해당 선박에 120초간 적용됩니다.</p>
+            <button type="submit" id="watchApply">관측 적용</button>
+            <button type="button" id="watchReset">관측 해제</button>
+            <span id="watchMessage" role="status"></span>
+          </form>
           <div class="plot">
             <canvas
               id="map"
@@ -186,7 +218,7 @@
           <div id="aisDetails" hidden>
             <div class="aisScroll">
               <table aria-label="AIS 상대선과 최근접 예측">
-                <thead><tr><th>상대선 · 매칭 후보</th><th>거리</th><th>속력 / 침로</th><th>CPA</th><th>TCPA</th><th>경과</th></tr></thead>
+                <thead><tr><th>상대선 · 매칭 후보</th><th>조우 판단</th><th>거리</th><th>속력 / 침로</th><th>CPA</th><th>TCPA</th><th>경과</th></tr></thead>
                 <tbody id="aisRows"></tbody>
               </table>
             </div>

@@ -245,8 +245,96 @@ function plotRadar(c, radius, xy) {
   }
   c.restore();
 }
+const watchForm = $("watchForm"), watchShip = $("watchShip");
+const caseNames = {
+  head_on: "정면", starboard_crossing: "우현 횡단", port_crossing: "좌현 횡단",
+  overtaking: "자선 추월 중", overtaken: "상대선 추월 중", priority: "특수 상태",
+  draught: "흘수제약", fixed: "정지 표적", sailing: "범선·동력선",
+  same: "같은 현 바람", opposite: "반대 현 바람", uncertain_tack: "풍상선 바람 미확인",
+  unknown_tack: "바람 확인 필요", restricted: "제한 시계", special: "특별 수역",
+  monitor: "관찰", unknown: "정보 부족",
+};
+function dutyLabel(d) {
+  const duty = { monitor:"관찰", both:"양선 우현 변침", give_way:"자선 피항",
+    assist:"충돌 회피 협력 필요", stand_on:"유지선", avoid:"접근 회피", review:"판단 유보" }[d.duty];
+  const constraint = { astern:"선수 횡단 제외", no_port:"좌현 변침 제한",
+    no_starboard:"우현 변침 제한", maintain:"침로·속력 유지", assist:"협력 동작 검토",
+    hold:"추천 보류" }[d.action];
+  return [d.conditional ? "조건부" : "", d.rule + "조 " + caseNames[d.case], duty, constraint].filter(Boolean).join(" · ");
+}
+let watchSession;
+function loadWatch() {
+  const target = state.traffic?.targets.find(s => s.mmsi === watchShip.value);
+  const obs = target?.observation;
+  for (const key of ["kind","sight","own_tack","target_tack"]) {
+    const input = watchForm.elements.namedItem(key);
+    input.value = obs?.[key] ?? input.options[0].value;
+  }
+  for (const key of ["inaction","emergency"]) {
+    watchForm.elements.namedItem(key).checked = !!obs?.[key];
+  }
+  watchSight();
+  $("watchMessage").textContent = target ? "" : "AIS 상대선 수신 대기";
+}
+function watchSight() {
+  const visual = watchForm.elements.namedItem("sight").value === "visual";
+  for (const key of ["inaction","emergency"]) {
+    const check = watchForm.elements.namedItem(key);
+    if (!visual) check.checked = false;
+    check.disabled = !visual;
+  }
+}
+watchForm.elements.namedItem("sight").onchange = watchSight;
+function watchOptions(ships) {
+  const previous = watchShip.value;
+  const ids = ships.map(s => s.mmsi).sort();
+  const reset = watchSession !== state.session;
+  if (reset || ids.join() !== Array.from(watchShip.options,o => o.value).join()) {
+    watchSession = state.session;
+    watchShip.replaceChildren(...ids.map(id => new Option(id,id)));
+    if (!reset && ids.includes(previous)) watchShip.value = previous;
+    else loadWatch();
+  }
+  $("watchApply").disabled = $("watchReset").disabled = !state.session || !ships.length || paused;
+}
+$("watchOpen").onclick = () => {
+  watchForm.hidden = !watchForm.hidden;
+  $("watchOpen").setAttribute("aria-expanded",String(!watchForm.hidden));
+  if (!watchForm.hidden) loadWatch();
+};
+watchShip.onchange = loadWatch;
+async function saveWatch(clear) {
+  try {
+    if (paused || !state.session || !watchShip.value) throw Error("수신 상태를 확인하세요.");
+    const selected = watchShip.value;
+    await deviceRequest("/observation", {
+      ...Object.fromEntries(new FormData(watchForm)), session:state.session,
+      emergency:watchForm.elements.namedItem("emergency").checked,
+      mmsi:watchShip.value, inaction:watchForm.elements.namedItem("inaction").checked, clear,
+    },new AbortController());
+    if (clear) {
+      watchForm.reset();
+      watchShip.value = selected;
+      watchSight();
+    }
+    $("watchMessage").textContent = clear ? "관측 해제됨" : "관측 적용됨";
+  } catch (err) {
+    $("watchMessage").textContent = err.message;
+  }
+}
+watchForm.onsubmit = event => { event.preventDefault(); saveWatch(false); };
+$("watchReset").onclick = () => saveWatch(true);
 function trafficStatus(traffic) {
   const ships = traffic?.targets ?? [], alerts = ships.filter((s) => s.alert);
+  watchOptions(ships);
+  const summary = $("watchAlert");
+  summary.hidden = !alerts.length;
+  const modes = state.propulsion ?? ["power"];
+  if (alerts.length) {
+    const first = alerts[0];
+    const lines = modes.map(mode => (mode === "power" ? "기주 " : "범주 ") + dutyLabel(first.rules[mode]));
+    summary.textContent = first.mmsi + "  " + lines.join(" / ") + " · 선장 확인 필요";
+  }
   $("aisDetails").hidden = !ships.length;
   const status = $("aisStatus");
   status.className = alerts.length ? "aisAlert" : "";
@@ -265,7 +353,25 @@ function trafficStatus(traffic) {
       !s.accurate ? "저정확도" : "", s.jump ? "위치 급변 제외" : "",
     ].filter(Boolean).join(" · ") || "AIS 단독";
     label.append((s.alert ? "주의 " : "") + s.mmsi, sources);
-    row.append(label);
+    const rules = el("td");
+    rules.className = "watchRules";
+    for (const mode of modes) {
+      const detail = el("div");
+      detail.textContent = (mode === "power" ? "기주 " : "범주 ") + dutyLabel(s.rules[mode]);
+      rules.append(detail);
+    }
+    if (s.observation) {
+      const note = el("small");
+      note.textContent = "관측 적용 · " + Math.ceil(120 - state.timestamp + s.observation.time) + "초 남음";
+      rules.append(note);
+    }
+    if (s.forecast) {
+      const f = s.forecast, trend = el("small");
+      trend.className = "forecast";
+      trend.textContent = `변화 지속 시 ${fmt(f.cpa_m)} m / ${fmt(f.tcpa_s,0)}초 · ${fmt(f.turn_dps)}°/s · ${fmt(f.accel_mps2,2)} m/s²`;
+      rules.append(trend);
+    }
+    row.append(label,rules);
     const tcpa = s.tcpa_s;
     for (const value of [
       fmt(s.range_m) + " m",
@@ -283,7 +389,7 @@ function trafficStatus(traffic) {
     return row;
   }));
   if (ships.length)
-    $("aisNote").textContent = `선은 60초간의 대지 이동 예상 · 현 속력과 침로 기준 최근접 거리(CPA)와 남은 시간(TCPA) · 주의 기준 ${traffic.horizon_s}초 이내 · 조타용 아님`;
+    $("aisNote").textContent = `실선은 60초 등속 예상 · 주황 점선은 변침·가감속 지속 가정 · 현 속력과 침로 기준 최근접 거리(CPA)와 남은 시간(TCPA) · 주의 기준 ${traffic.horizon_s}초 이내 · 조타용 아님`;
 }
 function plotTraffic(c, radius, xy) {
   if (!$("showAIS").checked) return;
@@ -295,6 +401,12 @@ function plotTraffic(c, radius, xy) {
     if (Math.hypot(x,y) > radius) continue;
     const color = s.alert ? "#ff8588" : "#91dfff";
     const [dx,dy] = xy(s.velocity_fr ?? [0,0]);
+    if (s.forecast) {
+      c.save();
+      c.setLineDash([4,4]);
+      path(c,s.forecast.fr.map(xy),amber,2);
+      c.restore();
+    }
     c.save();
     c.translate(x,y);
     if (dx || dy) {
@@ -951,6 +1063,7 @@ function camera() {
                     visibility: "시야 불량",
                     no_clearance: "통과 폭 미확보",
                     missing_scene: "수면 분할 영상 필요",
+                    colregs_hold: "피항 조건과 이격을 충족하는 후보 없음 · 즉시 상황 확인",
                     ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
                     ais_missing_motion: "AIS 접근 · 선회 성능 입력 필요",
                     no_maneuver: "선회 가능 구간 미확보",
@@ -989,6 +1102,7 @@ function camera() {
           polar_angle: "폴라 풍각 밖",
           polar_wind: "폴라 풍속 밖",
           ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
+          colregs_hold: "피항 조건과 이격을 충족하는 후보 없음 · 즉시 상황 확인",
           no_sail: "범주 공간 미확보",
           no_vmg: "전진 불가",
           slow: "저속 보류",
@@ -1004,7 +1118,7 @@ function camera() {
   for (const [modeName, route] of [["기주", plan], ["범주", plan?.sail]]) {
     const meet = route?.maneuver?.encounter;
     if (meet)
-      $("planView").textContent += ` · ${modeName} ${meet.mmsi} ${meet.motion ? "예상 이격" : "마지막 위치와 거리"} ${fmt(meet.separation_m)} m (${fmt(meet.time_s,0)}초 후${meet.projected ? ", 연장 추정" : ""})`;
+      $("planView").textContent += ` · ${modeName} ${meet.mmsi} ${meet.motion ? "예상 이격" : "마지막 위치와 거리"} ${fmt(meet.separation_m)} m (${fmt(meet.time_s,0)}초 후${meet.changing ? ", 변침·가감속" : ""}${meet.projected ? ", 연장 추정" : ""})`;
   }
   advice(cam);
   const ok = cam?.status === "ok";

@@ -1409,3 +1409,25 @@ form > .bar:last-child {
   font: 12px/1.5 system-ui, sans-serif;
 }
 #aisNote { padding: 8px 16px 13px; }
+#watchOpen { margin-left: auto; font-size: 13px; min-height: 34px; }
+#watchAlert { flex-basis: 100%; color: #ffab9d; line-height: 1.6; }
+#watchForm {
+  padding: 12px 16px;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+.watchGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px,100%),1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.watchGrid select { width: 100%; margin-top: 5px; }
+#watchForm p, .watchGrid label { color: var(--muted); }
+#watchMessage, #aisDetails .forecast { color: var(--amber); }
+#aisDetails .watchRules {
+  white-space: normal;
+  min-width: 195px;
+  text-align: left;
+  font: 13px/1.55 system-ui, sans-serif;
+}
