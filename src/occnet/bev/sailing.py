@@ -322,7 +322,9 @@ def plan_sail(
                 continue
         penalty, encounter = 0.0, None
         if traffic is not None:
-            check = traffic.assess(ne[i, :b], times[:b], goal)
+            check = traffic.assess(
+                ne[i, :b], times[:b], goal, mode="sail", yaw=yaw[i, :b]
+            )
             if check is None:
                 blocked = True
                 continue
@@ -387,6 +389,8 @@ def plan_sail(
                 start_s=float(times[a]),
             ),
         )
+    if best is None and blocked and "sail" in traffic.refused:
+        return None, "colregs_hold"
     if best is not None:
         i, a = winner
         best["guide"] = bow_guide(

@@ -17,6 +17,7 @@ import yaml
 
 from . import demo, devices
 from .profile import Profile
+from .colregs import observation, OBS_TTL
 from .engine import Engine
 from .signalk import Receiver as RadarReceiver
 from .learning import Ledger
@@ -107,6 +108,7 @@ class Dashboard:
         self.canoe = None
         self.canoe_alt = None
         self.propulsion = ("power",)
+        self.observations = {}
         self.trial = None
         self.clips = {}
         self.stop = threading.Event()
@@ -242,6 +244,7 @@ class Dashboard:
             self.mode = mode
             self.destination = None
             self.propulsion = ("power",)
+            self.observations = {}
             self.session = uuid4().hex
             self.actions = SimpleQueue()
             self.stop.clear()
@@ -275,6 +278,32 @@ class Dashboard:
             if modes not in (["power"], ["sail"], ["power", "sail"]):
                 raise ValueError("기주 또는 범주를 선택하세요.")
             self.propulsion = tuple(modes)
+
+    def set_observation(self, req):
+        """Crew observations are scoped to an active MMSI in this session."""
+        with self.lock:
+            state = json.loads(self.snapshot())
+            key = req.get("mmsi")
+            if (
+                not self.session
+                or req.get("session") != self.session
+                or self.mode == "stop"
+            ):
+                raise ValueError("현재 연결을 확인하세요.")
+            if not any(
+                target["mmsi"] == key
+                for target in state.get("traffic", {}).get("targets", ())
+            ):
+                raise ValueError("현재 수신 중인 상대선을 선택하세요.")
+            t = state["timestamp"]
+            current = {
+                k: v
+                for k, v in self.observations.items()
+                if 0 <= t - v["time"] <= OBS_TTL and k != key
+            }
+            if req.get("clear") is not True:
+                current[key] = observation(req, t)
+            self.observations = current
 
     def set_destination(self, req):
         """Direct-to is session local and cannot skip a loaded coastal plan."""
@@ -441,6 +470,7 @@ class Dashboard:
             action=action,
             destination=self.destination,
             propulsion=self.propulsion,
+            observations=self.observations,
             radar=scan,
         )
         if scan:
@@ -583,6 +613,7 @@ def handler(app):
                     "/preview",
                     "/destination",
                     "/propulsion",
+                    "/observation",
                     "/radar",
                     "/realtime",
                 )
@@ -616,6 +647,9 @@ def handler(app):
                             req.get("wind_from_deg", 270),
                         )
                     )
+                if self.path == "/observation":
+                    app.set_observation(req)
+                    return self.respond(encode(dict(ok=True)))
                 if self.path == "/propulsion":
                     app.set_propulsion(req)
                     return self.respond(encode(dict(ok=True)))

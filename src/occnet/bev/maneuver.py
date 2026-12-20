@@ -331,7 +331,9 @@ def plan(
                 continue
         penalty, encounter = 0.0, None
         if traffic is not None:
-            check = traffic.assess(ne[i, :b], times[:b], goal)
+            check = traffic.assess(
+                ne[i, :b], times[:b], goal, mode="power", yaw=yaw[i, :b]
+            )
             if check is None:
                 blocked = True
                 continue
@@ -402,6 +404,8 @@ def plan(
         )
         if i == direct and clear_course is not None and change <= 0.05:
             break
+    if best is None and blocked and "power" in traffic.refused:
+        return None, "colregs_hold"
     if best is not None:
         i, a = winner
         best["guide"] = bow_guide(

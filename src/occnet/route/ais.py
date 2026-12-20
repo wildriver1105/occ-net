@@ -16,6 +16,9 @@ class Report:
     cog: float | None
     sog: float | None  # m/s
     accurate: bool
+    heading: float | None = None
+    rot_dps: float | None = None
+    status: int | None = None
 
 
 def decode(row, t):
@@ -45,6 +48,15 @@ def decode(row, t):
         and abs(lat) < 900000000
     ):
         return None
+    heading = struct.unpack_from("<H", raw, 21)[0]
+    rot = status = None
+    if msg != 18:
+        rate = struct.unpack_from("<h", raw, 23)[0]
+        if -32767 <= rate <= 32764:
+            rot = math.degrees(rate * 3.125e-5)
+        code = raw[25] & 15
+        if code != 15:
+            status = code
     return Report(
         t,
         f"{ident:09d}",
@@ -53,4 +65,7 @@ def decode(row, t):
         math.degrees(cog / 10000) % 360 if cog <= 62832 else None,
         sog / 100 if sog <= 5260 else None,
         bool(flags & 1),
+        math.degrees(heading / 10000) % 360 if heading <= 62832 else None,
+        rot,
+        status,
     )

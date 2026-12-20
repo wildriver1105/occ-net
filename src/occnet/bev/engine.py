@@ -13,6 +13,7 @@ from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
 from .traffic import Traffic
+from .colregs import Watch
 from .occupancy import Field, Hazards, columns
 from .maneuver_sensors import at_exposure
 from .destination import direct, WaterTrack, paint_band
@@ -77,6 +78,7 @@ class Engine:
         material_model=None,
     ):
         self.profile = profile
+        self.watch = Watch()
         self.settings = {n: profile.settings(n) for n in profile.cameras}
         self.models = {}
         self.fields = {}
@@ -135,6 +137,7 @@ class Engine:
         destination=None,
         propulsion=("power",),
         radar=None,
+        observations=None,
     ):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
@@ -189,6 +192,10 @@ class Engine:
         )
         traffic = Traffic(timeline, t, origin, vessel)
         traffic.radar(layer, body)
+        observations = observations or {}
+        self.watch.evaluate(
+            traffic, t, pose.heading, timeline, observations, commit=False
+        )
         state["traffic"] = traffic.report(body)
         cells = {}
         for frame in frames:
@@ -241,6 +248,20 @@ class Engine:
                 if frame.time == t
                 else Traffic(timeline, frame.time, exposure_origin, vessel)
             )
+            if traffic_at is not traffic and traffic_at.ships:
+                if layer is not None and observations:
+                    frame_layer = radar.sample(
+                        frame.time, timeline, vessel, exposure_origin, at.heading
+                    )
+                    traffic_at.radar(frame_layer, rotation(at.heading, 0, 0)[:2, :2])
+                self.watch.evaluate(
+                    traffic_at,
+                    frame.time,
+                    at.heading,
+                    timeline,
+                    observations,
+                    commit=False,
+                )
             image = frame.image.copy()
             hidden = None
             hazards = None
@@ -532,6 +553,7 @@ class Engine:
                 raw=jpeg(thumb),
                 level=jpeg(leveled),
             )
+        self.watch.passing = traffic.passing
         if layer is not None:
             state["radar_layer"] = layer.report()
         state["route_camera"] = {

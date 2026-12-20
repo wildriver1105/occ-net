@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from occnet.bev.canoe import Scenario, TEST_POLAR
+from occnet.bev.colregs import Watch, observation, crosses_ahead
 from occnet.bev.destination import WaterTrack
 from occnet.bev.engine import Engine, Exposure
 from occnet.bev.maneuver import MotionInput, KNOT
@@ -374,3 +375,201 @@ class AISTests(unittest.TestCase):
                 route["maneuver"]["encounter"]["mmsi"],
                 state["traffic"]["targets"][0]["mmsi"],
             )
+
+    def evaluate(self, *rows, watch=None, radar=False, speed=0.8, **params):
+        timeline = nav(*rows, speed=speed)
+        tr = Traffic(timeline, 10, ORIGIN, self.v)
+        for ship in tr.ships:
+            ship.info["radar"] = radar
+        obs = observation({"sight": "visual", **params}, 10)
+        (watch or Watch()).evaluate(tr, 10, 0, timeline, {"211111111": obs})
+        return tr
+
+    def test_class_a_rot_heading_status_and_missing_fields(self):
+        p = report()
+        raw = bytearray.fromhex(p["hex"])
+        struct.pack_into("<HhB", raw, 21, 15708, -1000, 0xF8)
+        p["hex"] = raw.hex()
+        item = decode(p, 10)
+        self.assertAlmostEqual(item.heading, 90, 2)
+        self.assertAlmostEqual(item.rot_dps, math.degrees(-0.03125))
+        self.assertEqual(item.status, 8)
+        self.assertLess(self.evaluate(p).ships[0].info["forecast"]["turn_dps"], 0)
+        struct.pack_into("<HhB", raw, 21, 65535, 32767, 255)
+        p["hex"] = raw.hex()
+        item = decode(p, 10)
+        self.assertIsNone(item.heading)
+        self.assertIsNone(item.rot_dps)
+        self.assertIsNone(item.status)
+        self.assertIsNone(decode(report(b=True), 10).status)
+
+    def test_rule_14_starboard_pass_and_unknown_class(self):
+        tr = self.evaluate(report(n=22))
+        self.assertEqual(tr.ships[0].info["rules"]["power"]["rule"], "14")
+        path, method = self.route(None, tr)
+        self.assertEqual((method, path["side"]), ("replan", "starboard"))
+        unknown = self.evaluate(report(b=True))
+        self.assertEqual(unknown.ships[0].info["rules"]["power"]["duty"], "review")
+
+    def test_rule_15_no_crossing_ahead_17_confirmed_inaction(self):
+        tr = self.evaluate(report(18, 9, 270, 0.4))
+        self.assertEqual(tr.ships[0].info["rules"]["power"]["action"], "astern")
+        self.assertEqual(self.route(None, tr)[0]["side"], "starboard")
+        self.assertTrue(
+            crosses_ahead(np.array([[2.0, 3.0], [-2.0, 3.0]]), np.array([0.0, 1.0]))
+        )
+        self.assertFalse(
+            crosses_ahead(np.array([[2.0, -3.0], [-2.0, -3.0]]), np.array([0.0, 1.0]))
+        )
+        left = report(15, -15, 90, 0.8)
+        keep = self.evaluate(left)
+        self.assertEqual(keep.ships[0].info["rules"]["power"]["action"], "maintain")
+        self.assertEqual(self.route(None, keep), (None, "colregs_hold"))
+        assist = self.evaluate(left, inaction=True)
+        self.assertEqual(assist.ships[0].info["rules"]["power"]["action"], "no_port")
+        self.assertNotEqual(
+            self.evaluate(left, sight="unknown")
+            .ships[0]
+            .info["rules"]["power"]["duty"],
+            "stand_on",
+        )
+
+    def test_rule_13_outlasts_bearing_change_and_precedes_sail(self):
+        watch = Watch()
+        for n, e, expect in (
+            (12, 0, "overtaking"),
+            (0, 2, "overtaking"),
+            (-15, 0, "monitor"),
+        ):
+            tr = self.evaluate(report(n, e, 0, 0.2), watch=watch, kind="power")
+            self.assertEqual(tr.ships[0].info["rules"]["sail"]["case"], expect)
+        tr = self.evaluate(report(-12, 0, 0, 1.4))
+        self.assertEqual(tr.ships[0].info["rules"]["power"]["case"], "overtaken")
+
+    def test_rules_12_and_18(self):
+        def rules(kind, own="unknown", other="unknown", wind=90):
+            return (
+                self.evaluate(
+                    report(15, 15, 270, 0.8),
+                    dict(
+                        type="wind",
+                        timestamp=10,
+                        speed_kn=7,
+                        ref="True(water)",
+                        angle_deg=wind,
+                    ),
+                    kind=kind,
+                    own_tack=own,
+                    target_tack=other,
+                )
+                .ships[0]
+                .info["rules"]
+            )
+
+        for kind in ("nuc", "ram", "fishing"):
+            for rule in rules(kind).values():
+                self.assertEqual(rule["duty"], "give_way")
+        self.assertEqual(rules("sail")["power"]["duty"], "give_way")
+        self.assertEqual(rules("power")["sail"]["duty"], "stand_on")
+        self.assertEqual(rules("sail", "port", "starboard")["sail"]["duty"], "give_way")
+        self.assertEqual(rules("sail", "starboard", "port")["sail"]["duty"], "stand_on")
+        self.assertEqual(
+            rules("sail", "starboard", "starboard")["sail"]["duty"], "stand_on"
+        )
+        self.assertEqual(rules("sail", "port", "port", 270)["sail"]["duty"], "give_way")
+        self.assertEqual(rules("sail", "port")["sail"]["case"], "uncertain_tack")
+        self.assertEqual(rules("sail")["sail"]["action"], "hold")
+
+    def test_restricted_visibility_and_special_areas(self):
+        for sight, radar, action in (
+            ("restricted", True, "no_port"),
+            ("restricted", False, "hold"),
+            ("special", True, "hold"),
+        ):
+            tr = self.evaluate(report(), sight=sight, radar=radar)
+            self.assertEqual(tr.ships[0].info["rules"]["power"]["action"], action)
+        tr = self.evaluate(report(-12, 1, 0, 1.4), sight="restricted", radar=True)
+        self.assertEqual(tr.ships[0].info["rules"]["power"]["action"], "no_starboard")
+        with self.assertRaises(ValueError):
+            observation({"sight": "not-valid"}, 0)
+        time = nav(report())
+        tr = Traffic(time, 10, ORIGIN, self.v)
+        Watch().evaluate(
+            tr, 10, 0, time, {"211111111": observation({"sight": "restricted"}, -111)}
+        )
+        self.assertNotIn("observation", tr.ships[0].info)
+
+    def test_changing_motion_forecasts_replan_and_reject_unsafe_steady_path(self):
+        now = report(8, 3, 270, 0.8)
+        steady = self.evaluate(now)
+        self.assertFalse(steady.ships[0].info["alert"])
+        direct, _ = self.route(None, steady)
+        self.assertFalse(direct["detour"])
+        for prev in (report(8, 4.6, 290, 0.8, t=8), report(8, 4.6, 270, 1.2, t=8)):
+            tr = self.evaluate(prev, now)
+            s = tr.ships[0].info
+            self.assertTrue(s["alert"])
+            self.assertGreater(s["cpa_m"], 3)
+            self.assertLess(s["forecast"]["cpa_m"], 2)
+            for polar in (None, TEST_POLAR):
+                path, method = self.route(polar, tr)
+                if path:
+                    self.assertTrue(path["detour"])
+                    self.assertGreater(path["maneuver"]["encounter"]["separation_m"], 2)
+                else:
+                    self.assertEqual(method, "colregs_hold")
+            self.assertEqual(self.route(None, tr)[1], "replan")
+
+    def test_course_wrap_acceleration_stopping_and_time_order(self):
+        tr = self.evaluate(report(cog=359, t=8), report(cog=3), report(cog=250, t=11))
+        self.assertAlmostEqual(tr.ships[0].forecast.turn, 2, places=2)
+        self.assertFalse(self.evaluate(report(cog=1, t=8), report(cog=359)).changing)
+        acc = self.evaluate(report(sog=0.3, t=8), report(sog=1.3)).ships[0].forecast
+        self.assertAlmostEqual(acc.acceleration, 0.5)
+        braking = self.evaluate(report(sog=2, t=8), report(sog=0.5)).ships[0].forecast
+        np.testing.assert_allclose(braking.velocity, 0)
+        self.assertFalse(self.evaluate(report(sog=2, t=-15), report(sog=0.5)).changing)
+        json.dumps(tr.report(np.eye(2)), allow_nan=False)
+
+    def test_rule_17_emergency_never_bypasses_distance(self):
+        emergency = self.evaluate(report(15, -15, 90, 0.8), emergency=True)
+        self.assertEqual(emergency.ships[0].info["rules"]["power"]["rule"], "17(b)")
+        self.assertIsNone(
+            emergency.assess(
+                np.array([[0.0, 0.0], [15.0, 0.0]]),
+                np.array([0.0, 18.75]),
+                np.array([15.0, 0.0]),
+                mode="power",
+                yaw=np.zeros(2),
+            )
+        )
+        with self.assertRaises(ValueError):
+            observation(dict(sight="unknown", emergency=True), 10)
+
+    def test_live_replan_on_next_report_with_prior_course(self):
+        # Same planner instance, moving target on a crossing track. Deceleration
+        # creates a violation even though its new constant-speed CPA is clear.
+        track = WaterTrack()
+        view = View(POSE, CFG.camera(640, 360), CFG)
+        goal = ecef(ORIGIN.latlon(np.array([24.0, 0.0])))
+        old = report(8, 5, 270, 1.2, t=8)
+        timeline = nav(old, report(8, 3, 270, 0.8, t=10))
+        watch = Watch()
+        for t in (9.8, 10):
+            traffic = Traffic(timeline, t, ORIGIN, self.v)
+            watch.evaluate(traffic, t, 0, timeline, {})
+            path = track.update(
+                t,
+                view,
+                np.zeros(2),
+                goal,
+                np.zeros((360, 640), bool),
+                1.2,
+                2,
+                heading=0,
+                motion=MotionInput(Scenario().limits, 0.8, 0, 6, 90, 0, 0, "test"),
+                traffic=traffic,
+            )
+            self.assertEqual(path["detour"], t == 10)
+            if t == 10:
+                self.assertTrue(path["maneuver"]["encounter"]["changing"])

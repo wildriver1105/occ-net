@@ -170,7 +170,19 @@ def main():
         (target,) = state["traffic"]["targets"]
         assert target["radar"] and target["alert"], target
         assert target["cpa_m"] < 0.1 and abs(target["tcpa_s"] - 10) < 0.1, target
-        print(json.dumps(target))
+        key = dict(session=state["session"], mmsi=target["mmsi"])
+        api("/observation", dict(**key, sight="restricted"))
+
+        def restricted(s):
+            ships = s.get("traffic", {}).get("targets", [])
+            return ships and ships[0]["rules"]["power"]["rule"] == "19"
+
+        restricted_state = wait_for(restricted)
+        target = restricted_state["traffic"]["targets"][0]
+        assert target["rules"]["power"]["action"] == "no_port", target
+        print(json.dumps(target["rules"]))
+        api("/observation", dict(**key, clear=True))
+        wait_for(lambda s: s.get("traffic", {}).get("targets") and not restricted(s))
         api("/radar", dict(action="disconnect"))
         assert "radar" not in api("/state")
         api("/control", dict(mode="stop"))

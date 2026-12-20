@@ -1,4 +1,4 @@
-"""Read-only ship association and constant ground velocity encounter screening."""
+"""Read-only ship association and multi-hypothesis encounter screening."""
 
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -10,6 +10,8 @@ from scipy.spatial import cKDTree
 
 from ..route.ais import TTL
 from ..route.navigation import Unavailable, ecef
+from .colregs import permits
+from .prediction import Forecast, forecast, projected_cpa, check_forecasts
 from .maneuver import KNOT, unit
 from .maneuver_sensors import vector
 from .reef_trial import channel
@@ -41,6 +43,8 @@ class Ship:
     velocity: np.ndarray | None
     radius: float
     info: dict
+    forecast: Forecast | None = None
+    min_range: float = 0.0
 
 
 class Traffic:
@@ -48,6 +52,9 @@ class Traffic:
 
     def __init__(self, timeline, t, origin, vessel):
         self.ships = []
+        self.changing = []
+        self.obligations = []
+        self.refused = set()
         self.horizon = vessel.ais_horizon_s
         self.own = None
         self.expired = 0
@@ -90,6 +97,7 @@ class Traffic:
             if np.linalg.norm(xyz - origin.origin) > 12 * 1852:
                 continue
             ne = origin.ne(xyz)
+            path = None if jump else forecast(reports, index, age, ne)
             velocity = None
             if p.sog is not None and (p.cog is not None or p.sog == 0):
                 velocity = p.sog * unit(math.radians(p.cog or 0))
@@ -112,6 +120,9 @@ class Traffic:
                 age_s=age,
                 range_m=distance,
                 cog_deg=p.cog,
+                heading_deg=p.heading,
+                nav_status=p.status,
+                rot_dps=p.rot_dps,
                 sog_kn=None if p.sog is None else p.sog / KNOT,
                 cpa_m=cpa,
                 tcpa_s=tcpa,
@@ -122,7 +133,18 @@ class Traffic:
                 radar=False,
                 cameras=[],
             )
-            self.ships.append(Ship(key, ne, velocity, radius, info))
+            ship = Ship(key, ne, velocity, radius, info, path)
+            self.ships.append(ship)
+            if path is not None:
+                ship.min_range = path.min_range()
+                self.changing.append(ship)
+                trend = info["forecast"] = dict(
+                    turn_dps=path.turn, accel_mps2=path.acceleration
+                )
+                if self.own is not None:
+                    d, sec = projected_cpa(path, self.own, self.horizon)
+                    trend.update(cpa_m=d, tcpa_s=sec)
+                    info["alert"] |= d <= radius
         self.ships.sort(key=lambda s: (not s.info["alert"], s.info["range_m"]))
         if self.ships:
             self.positions = np.array([s.ne for s in self.ships])
@@ -141,6 +163,10 @@ class Traffic:
 
     def report(self, body):
         for ship in self.ships:
+            if ship.forecast is not None:
+                ship.info["forecast"]["fr"] = (
+                    ship.forecast.at(np.r_[0:9, 60]) @ body
+                ).tolist()
             ship.info["fr"] = (ship.ne @ body).tolist()
             if ship.velocity is not None:
                 ship.info["velocity_fr"] = (ship.velocity @ body).tolist()
@@ -230,7 +256,7 @@ class Traffic:
                     cv2.LINE_AA,
                 )
 
-    def assess(self, ne, times, goal):
+    def assess(self, ne, times, goal, *, mode=None, yaw=None):
         """Minimise relative separation inside every timed leg, including reaction delay.
 
         Continue at terminal ground velocity only for AIS screening, at most
@@ -247,6 +273,20 @@ class Traffic:
             ne = np.vstack([ne, ne[-1] + speed * tail])
         if not self.ships:
             return 0.0, None
+        if mode and not permits(self.obligations, mode, ne, times, yaw, self.own):
+            self.refused.add(mode)
+            return None
+        margin, nearest = check_forecasts(self.changing, ne, times, last)
+        if margin <= 0:
+            return None
+        straight = self._straight(ne, times, last)
+        if straight is None:
+            return None
+        if straight[0] < margin:
+            margin, nearest = straight
+        return max(0.0, 3.0 - margin), nearest
+
+    def _straight(self, ne, times, last):
         # Cull only when the entire target segment stays outside the disc
         # containing this rollout, the clearance radius and the soft margin.
         nearest = (
@@ -256,7 +296,7 @@ class Traffic:
         limit = np.linalg.norm(ne, axis=1).max() + self.radii + 3.0
         ids = np.flatnonzero(np.linalg.norm(nearest, axis=1) <= limit)
         if not len(ids):
-            return 0.0, None
+            return math.inf, None
         delta = (
             self.positions[ids, None, :]
             - ne
@@ -277,7 +317,7 @@ class Traffic:
             return None
         s = self.ships[ids[i]]
         sec = float(times[k] + fraction[i, k] * (times[k + 1] - times[k]))
-        return max(0.0, 3.0 - margin), dict(
+        return margin, dict(
             mmsi=s.mmsi,
             separation_m=float(distances[i, k]),
             time_s=sec,
