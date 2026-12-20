@@ -14,6 +14,8 @@ from xml.etree import ElementTree
 
 import numpy as np
 
+from .ais import decode
+
 
 def number(value):
     result = float(value)
@@ -159,10 +161,23 @@ class Timeline:
 
     def __init__(self, path, cfg, *, rows=None):
         self.cfg = cfg
+        self.ais = defaultdict(list)
         samples = defaultdict(dict)
         sources = defaultdict(set)
         for row in messages(path) if rows is None else rows:
             kind = row.get("type", "combined")
+            if kind == "ais_raw":
+                if kind in cfg.sources and str(row.get("src")) != str(
+                    cfg.sources[kind]
+                ):
+                    continue
+                try:
+                    report = decode(row, timestamp(row["timestamp"]))
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if report is not None:
+                    self.ais[report.mmsi].append(report)
+                continue
             if kind == "trim":
                 name = row.get("name")
                 if not isinstance(name, str) or not name.startswith("main."):
@@ -310,6 +325,8 @@ class Timeline:
                         if abs(a) > (90 if axis == "pitch" else 180):
                             raise ValueError(f"Invalid {axis}")
                         samples[axis][t] = a
+        for reports in self.ais.values():
+            reports.sort(key=lambda report: report.time)
         for kind, ids in sources.items():
             if len(ids) > 1:
                 raise ValueError(f"Select one {kind} src in config sources: {ids}")

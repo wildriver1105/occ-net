@@ -235,6 +235,7 @@ def plan_sail(
     motion,
     polar,
     hazards=None,
+    traffic=None,
 ):
     goal = view.local.ne(target) - ref
     distance = np.linalg.norm(goal)
@@ -285,6 +286,7 @@ def plan_sail(
     prior = view.local.ne(previous) - ref if previous is not None else None
     events = crossings(yaw, wind)
     relative = wrap(yaw - wind)
+    blocked = False
     best, cost = None, math.inf
     for i, (a, b) in enumerate(zip(starts, last)):
         if not a or b <= a + 1 or events[i, :a].any():
@@ -317,6 +319,13 @@ def plan_sail(
             crest = hazards.assess(ne[i, :b] + ref, beam, length)
             if crest is None:
                 continue
+        penalty, encounter = 0.0, None
+        if traffic is not None:
+            check = traffic.assess(ne[i, :b], times[:b], goal)
+            if check is None:
+                blocked = True
+                continue
+            penalty, encounter = check
         points = ne[i, a:b]
         remaining = np.linalg.norm(goal - points[-1])
         gain = distance - remaining
@@ -338,7 +347,7 @@ def plan_sail(
             + 0.45 * offset
             + 3 * change
             + max(0, risk - 1)
-            + 8 * crest / options[3]
+            + (8 * crest + penalty) / options[3]
             - gain / options[3]
         )
         if score >= cost:
@@ -371,6 +380,7 @@ def plan_sail(
             maneuver=dict(
                 peak_yaw_dps=math.degrees(peak_rate),
                 crest_m=crest,
+                encounter=encounter,
                 min_radius_m=float(radii.min()) if peak_rate > 1e-7 else None,
                 end_s=float(times[b - 1]),
                 start_s=float(times[a]),
@@ -381,4 +391,4 @@ def plan_sail(
         best["guide"] = bow_guide(
             view, ref, ne[i, : a + 1] + ref, yaw[i, : a + 1], length, beam, layer, best
         )
-    return (best, "sail") if best else (None, "no_sail")
+    return (best, "sail") if best else (None, "ais_conflict" if blocked else "no_sail")

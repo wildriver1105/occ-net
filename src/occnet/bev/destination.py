@@ -276,6 +276,7 @@ class WaterTrack:
         motion=None,
         polar=None,
         hazards=None,
+        traffic=None,
     ):
         if (
             self.time is None
@@ -301,6 +302,7 @@ class WaterTrack:
                     motion,
                     polar,
                     hazards,
+                    traffic,
                 )
         elif motion is not None:
             path, self.method = plan(
@@ -315,7 +317,13 @@ class WaterTrack:
                 heading,
                 motion,
                 hazards,
+                traffic,
             )
+        elif traffic is not None and any(
+            s.info["alert"] or s.info["range_m"] <= s.radius + view.limit
+            for s in traffic.ships
+        ):
+            path, self.method = None, "ais_missing_motion"
         else:
             if hazards is not None and hazards.solids is not None:
                 # Geometry-only profiles still need to seek an alternative.

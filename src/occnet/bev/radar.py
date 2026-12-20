@@ -247,7 +247,7 @@ class Scan:
                 if not len(points) or (not previous and t - stamp > FRESH):
                     continue
                 groups.setdefault((previous, math.floor(stamp * 20) / 20), []).append(
-                    points
+                    np.column_stack((points, np.full(len(points), t - stamp)))
                 )
         batches = [[], []]
         now_body = rotation(heading, 0, 0)[:2, :2]
@@ -279,7 +279,7 @@ class Scan:
                 )
                 hits = hits[~hull]
             batches[previous].append(hits)
-        current, past = [np.vstack(b) if b else np.empty((0, 6)) for b in batches]
+        current, past = [np.vstack(b) if b else np.empty((0, 7)) for b in batches]
         return RadarLayer(current, past, self.fmt, timeline is not None, skipped)
 
 

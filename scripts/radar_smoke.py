@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import socketserver
+import struct
+import math
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -38,7 +40,23 @@ def radar(ws):
 
 class Navigation(socketserver.StreamRequestHandler):
     def handle(self):
+        # Heading 45°, contact 45° to starboard = east at 20 m.
+        ais = bytearray(28)
+        struct.pack_into(
+            "<BIiiBHH",
+            ais,
+            0,
+            1,
+            211111111,
+            1290002191,
+            350000000,
+            1,
+            round(1.5 * math.pi * 1e4),
+            100,
+        )
         rows = [
+            dict(type="ais_raw", pgn=129038, src=1, len=len(ais), hex=ais.hex()),
+            dict(type="cogsog", sog_kn=1.94384, cog_deg=90, ref="True"),
             dict(type="position", lat=35, lon=129),
             dict(type="heading", heading_deg=45, ref="True"),
             dict(type="attitude", pitch_deg=0, roll_deg=0),
@@ -95,7 +113,9 @@ def main():
         discovery = start(ThreadingHTTPServer((LOCAL, 0), Discovery))
         nav = start(socketserver.ThreadingTCPServer((LOCAL, 0), Navigation))
         folder = Path(stack.enter_context(TemporaryDirectory()))
-        app = Dashboard(Profile.load(Path("configs/vessel.yaml")), folder)
+        profile = Profile.load(Path("configs/vessel.yaml"))
+        profile.vessel.gnss_frd_m = [0, 0, 0]
+        app = Dashboard(profile, folder)
         stack.callback(app.radar.close)
         stack.callback(app.close)
         web = start(ThreadingHTTPServer((LOCAL, 0), handler(app)))
@@ -147,7 +167,10 @@ def main():
         layer = state["radar"]["layer"]
         assert layer["aligned"] and layer["approaching"] == layer["receding"] == 2
         assert layer["echoes"] == 6 and state["mode"] == "sensor"
-        print(json.dumps(layer))
+        (target,) = state["traffic"]["targets"]
+        assert target["radar"] and target["alert"], target
+        assert target["cpa_m"] < 0.1 and abs(target["tcpa_s"] - 10) < 0.1, target
+        print(json.dumps(target))
         api("/radar", dict(action="disconnect"))
         assert "radar" not in api("/state")
         api("/control", dict(mode="stop"))

@@ -12,6 +12,7 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .traffic import Traffic
 from .occupancy import Field, Hazards, columns
 from .maneuver_sensors import at_exposure
 from .destination import direct, WaterTrack, paint_band
@@ -186,6 +187,9 @@ class Engine:
             if radar is not None
             else None
         )
+        traffic = Traffic(timeline, t, origin, vessel)
+        traffic.radar(layer, body)
+        state["traffic"] = traffic.report(body)
         cells = {}
         for frame in frames:
             name = frame.camera
@@ -230,6 +234,13 @@ class Engine:
                 if frame.hits is not None
                 else self.detector.predict(frame.image)
             )
+            exposure_origin = Local(*vessel_frame(at, vessel))
+            ref = view.local.ne(exposure_origin.origin)
+            traffic_at = (
+                traffic
+                if frame.time == t
+                else Traffic(timeline, frame.time, exposure_origin, vessel)
+            )
             image = frame.image.copy()
             hidden = None
             hazards = None
@@ -270,6 +281,25 @@ class Engine:
                     )
                 else:
                     self.fields.pop(name, None)
+                if surface["visibility"] == "ok":
+                    traffic_at.camera(name, view, ref, maps, hidden, image)
+                    if traffic_at is not traffic:
+                        # Never transfer evidence to a newer AIS report.
+                        seen = {
+                            s.mmsi: s for s in traffic_at.ships if s.info["cameras"]
+                        }
+                        for ship in traffic.ships:
+                            old = seen.get(ship.mmsi)
+                            if (
+                                old
+                                and abs(
+                                    t
+                                    - ship.info["age_s"]
+                                    - (frame.time - old.info["age_s"])
+                                )
+                                < 1e-6
+                            ):
+                                ship.info["cameras"].append(name)
                 hidden |= (
                     (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48) | (obstacles > 0)
                 )
@@ -313,8 +343,6 @@ class Engine:
                         2,
                     )
             positioned = project_contacts(view, hits, self.limits)
-            exposure_origin = Local(*vessel_frame(at, vessel))
-            ref = view.local.ne(exposure_origin.origin)
             if layer is not None:
                 # Register to one common hull-centred map, then move the
                 # fused columns into this camera's GNSS tangent plane.
@@ -366,6 +394,7 @@ class Engine:
                         motion=motion,
                         polar=polar,
                         hazards=hazards,
+                        traffic=traffic_at if traffic_at.ships else None,
                     )
                     result = dict(status="unverified", method=tracks[name].method)
                     if path is not None:

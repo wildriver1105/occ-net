@@ -33,9 +33,28 @@ class Vessel:
     reef_sensors: dict = field(default_factory=dict)
     maneuver: ManeuverLimits | None = None
     polar: Polar | None = None
+    own_mmsi: str | None = None
+    ais_clearance_m: float = 30.0
+    ais_horizon_s: float = 300.0
 
     def __post_init__(self):
         vector(self.gnss_frd_m)
+        if self.own_mmsi is not None and not (
+            isinstance(self.own_mmsi, str)
+            and len(self.own_mmsi) == 9
+            and self.own_mmsi.isascii()
+            and self.own_mmsi.isdigit()
+            and int(self.own_mmsi) >= 2000000
+        ):
+            raise ValueError("자선 MMSI는 9자리 숫자로 입력하거나 비워 두세요.")
+        for value, maximum in (
+            (self.ais_clearance_m, 5000),
+            (self.ais_horizon_s, 1800),
+        ):
+            if type(value) not in (int, float) or not 1 <= value <= maximum:
+                raise ValueError(
+                    "AIS 이격 거리(1~5000 m)와 예측 시간(1~1800초)을 확인하세요."
+                )
         if isinstance(self.polar, dict):
             try:
                 self.polar = Polar(**self.polar)

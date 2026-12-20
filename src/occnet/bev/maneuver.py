@@ -90,7 +90,7 @@ class MotionInput:
         )
 
 
-def trajectories(heading, goal, motion, end):
+def trajectories(heading, goal, motion, end, offsets_deg=COURSE_OFFSETS):
     """Simulate a fan of turn-and-return manoeuvres, including initial lag."""
     speed, limits = motion.speed_mps, motion.limits
     rate_max = limits.rate_limit(speed)
@@ -100,7 +100,11 @@ def trajectories(heading, goal, motion, end):
     # Bound translation and rotation per swept hull sample.
     dt = min(0.35, 0.25 / vmax, math.radians(4) / rate_max)
     steps = min(220, math.ceil(min(40.0, 1.45 * end / speed + limits.delay_s) / dt))
-    offsets = np.radians(COURSE_OFFSETS)
+    offsets = np.radians(offsets_deg)
+    # A moving ship may cross after an ordinary early return to course.
+    # The second fan sustains its bias through most of the visible horizon.
+    leg = np.full(len(offsets), 3.5)
+    leg[len(COURSE_OFFSETS) :] = max(3.5, end * 0.8)
     shape = len(offsets), steps + 1
     ne = np.zeros((*shape, 2))
     yaw = np.full(shape, math.radians(heading))
@@ -112,7 +116,7 @@ def trajectories(heading, goal, motion, end):
         remaining = goal - ne[:, k]
         # Bias the first leg, then aim back at the fixed goal. Compensate
         # the cross-set relative to the desired ground track.
-        bias = np.clip(2 - (t - limits.delay_s) * speed / 3.5, 0, 1)
+        bias = np.clip(2 - (t - limits.delay_s) * speed / leg, 0, 1)
         course = np.arctan2(remaining[:, 1], remaining[:, 0]) + offsets * bias
         cross = unit(course + math.pi / 2) @ (current + drift)
         demand = course - np.arcsin(np.clip(cross / speed, -1, 1))
@@ -240,6 +244,7 @@ def plan(
     heading,
     motion,
     hazards=None,
+    traffic=None,
 ):
     """Only return a new trajectory satisfying the configured motion model."""
     goal = view.local.ne(target) - ref
@@ -263,7 +268,10 @@ def plan(
         return None, "turn_limit"
     axis = goal / distance
     side = np.array([-axis[1], axis[0]])
-    ne, yaw, rate, times = trajectories(heading, goal, motion, end)
+    offsets = COURSE_OFFSETS
+    if traffic is not None:
+        offsets += tuple(x for x in COURSE_OFFSETS if x)
+    ne, yaw, rate, times = trajectories(heading, goal, motion, end, offsets)
     progress = ne @ axis
     along = np.diff(progress, axis=1)
     valid = (along > 0) & (progress[:, 1:] <= end)
@@ -276,6 +284,7 @@ def plan(
     layer = hidden.astype(np.uint8)
     prior = view.local.ne(previous) - ref if previous is not None else None
     stride = max(1, int(0.65 / (times[1] * speed)))
+    blocked = False
     best, score = None, -math.inf
     # Check the destination course before biased alternatives.
     # This still simulates yaw, reaction time, wind and current.
@@ -302,6 +311,13 @@ def plan(
             crest = hazards.assess(ne[i, :b] + ref, beam, length)
             if crest is None:
                 continue
+        penalty, encounter = 0.0, None
+        if traffic is not None:
+            check = traffic.assess(ne[i, :b], times[:b], goal)
+            if check is None:
+                blocked = True
+                continue
+            penalty, encounter = check
         points = ne[i, a:b]
         lateral = points @ side
         # A short clear prefix is not a clear course. Require the simulated
@@ -310,6 +326,7 @@ def plan(
             i == direct
             and risk <= 1
             and not crest
+            and not penalty
             and b == last[i]
             and b < len(times)
             and progress[i, b] > end
@@ -336,9 +353,10 @@ def plan(
             - 0.65 * offset
             - min(6.0, 10 * max(0, change - 0.05) ** 2)
             - 0.32 * max(0, risk - 1)
+            - penalty
             - 8 * crest
             - 0.5 * turn
-            - 0.02 * abs(COURSE_OFFSETS[i])
+            - 0.02 * abs(offsets[i])
         )
         if value <= score or gain <= 0:
             continue
@@ -354,9 +372,10 @@ def plan(
             reach_m=float(progress[i, b - 1]),
             detour=i != direct and offset > 0.1,
             maneuver=dict(
-                course_bias_deg=COURSE_OFFSETS[i],
+                course_bias_deg=offsets[i],
                 peak_yaw_dps=math.degrees(peak_rate),
                 crest_m=crest,
+                encounter=encounter,
                 min_radius_m=speed / peak_rate if peak_rate > 1e-7 else None,
                 end_s=float(times[b - 1]),
                 start_s=float(times[a]),
@@ -373,5 +392,5 @@ def plan(
     return (
         (best, "replan" if best["detour"] else "direct")
         if best
-        else (None, "no_maneuver")
+        else (None, "ais_conflict" if blocked else "no_maneuver")
     )

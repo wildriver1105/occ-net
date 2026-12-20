@@ -12,6 +12,7 @@ import cv2
 
 from ..capture import CameraRig
 from ..devices import Device
+from ..route.ais import TTL
 from ..route.navigation import Timeline, Unavailable, timestamp
 from ..route.replay import frame_clock
 
@@ -23,6 +24,7 @@ class Receiver:
         self.cfg = cfg
         self.lock = threading.RLock()
         self.rows = deque(maxlen=8192)
+        self.ais_rows = deque(maxlen=4096)
         self.held = {}
         self.failure = None
         self.trim_failure = None
@@ -39,6 +41,7 @@ class Receiver:
                         continue
                     if not isinstance(row, dict) or row.get("type") not in (
                         "position",
+                        "ais_raw",
                         "gnss",
                         "heading",
                         "attitude",
@@ -84,6 +87,15 @@ class Receiver:
         # A fresh variation may postdate the exposure being processed. Retain
         # the preceding sample, and never forget that a GNSS fix is required.
         with self.lock:
+            while (
+                self.ais_rows
+                and self.ais_rows[0]["timestamp"] < row["timestamp"] - TTL - 5
+            ):
+                self.ais_rows.popleft()
+            if row["type"] == "ais_raw":
+                if row.get("pgn") in (129038, 129039):
+                    self.ais_rows.append(row)
+                return
             cutoff = row["timestamp"] - max(16, self.cfg.fix_ttl_s + 3)
             while self.rows and (
                 self.rows[0]["timestamp"] < cutoff or len(self.rows) == self.rows.maxlen
@@ -98,7 +110,7 @@ class Receiver:
         if self.failure:
             raise Unavailable("gateway_disconnected")
         with self.lock:
-            rows = [*self.held.values(), *self.rows]
+            rows = [*self.held.values(), *self.rows, *self.ais_rows]
         try:
             timeline = Timeline(None, self.cfg, rows=rows)
         except ValueError as exc:
