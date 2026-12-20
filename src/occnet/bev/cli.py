@@ -12,9 +12,18 @@ def dashboard(
     ),
     port: int = typer.Option(8787, min=1, max=65535),
     host: str | None = typer.Option(
-        None, help="Local SeaTalk gateway IPv4, initially sensors only"
+        None, help="Local SeaTalk gateway IPv4 or seatalk.local, initially sensors only"
     ),
     gateway_port: int = typer.Option(11050, min=1, max=65535),
+    axiom: bool = typer.Option(
+        False, "--axiom", help="Observe navigation PGNs via RAW ON"
+    ),
+    axiom_src: int | None = typer.Option(
+        None, min=0, max=253, help="Follow this verified NMEA source for display"
+    ),
+    resonance: bool = typer.Option(
+        False, "--resonance", help="Use local Resonance current waypoint for display"
+    ),
     trim_host: str | None = typer.Option(
         None, help="Optional separate local IPv4 TCP trim sensor stream"
     ),
@@ -83,6 +92,12 @@ def dashboard(
         if not config and not path.exists():
             path = Path("configs/vessel.yaml")
         profile = Profile.load(path)
+        if (resonance and axiom_src is not None) or (
+            route and (resonance or axiom_src is not None)
+        ):
+            raise ValueError("Select only one of --route, --resonance, --axiom-src")
+        if video and (axiom or axiom_src is not None or resonance):
+            raise ValueError("External navigation inputs require live mode")
         videos = {}
         for spec in video or []:
             name, _, filename = spec.partition("=")
@@ -115,6 +130,9 @@ def dashboard(
             from .material import MaterialModel
 
             app.material_model = MaterialModel(debris_model)
+        app.axiom = axiom or axiom_src is not None
+        app.axiom_src = axiom_src
+        app.resonance = resonance
         if canoe:
             if not rail_model:
                 raise ValueError("--canoe requires --rail-model")

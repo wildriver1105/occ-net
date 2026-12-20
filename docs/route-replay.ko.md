@@ -31,7 +31,7 @@ cp configs/route.yaml out/trip01/camera.yaml
 .venv/bin/occnet route record 192.168.1.50 --port 11050 -o out/trip01/gateway.jsonl
 ```
 
-기록기는 TCP로 읽기만 한다. position·gnss·heading·attitude·variation에 컴퓨터의 **수신 시각**을 Unix 초로 붙인다. 장치의 노출 시각이나 송신 시각과 차이가 날 수 있다. 동종 센서가 둘 이상이면 YAML의 `sources`에서 메시지 종류별 src를 고른다. 영상과 로그, 계획 항로, 보정 파일을 [동일 항차로 보관](sea-trial-data.ko.md)한다.
+기본 기록기는 TCP로 읽기만 한다. [Axiom 항로 기록](axiom.ko.md)을 위한 `--axiom` 옵션은 이 연결에만 `RAW ON`을 요청한다. position·gnss·heading·attitude·variation에 컴퓨터의 **수신 시각**을 Unix 초로 붙인다. 장치의 노출 시각이나 송신 시각과 차이가 날 수 있다. 동종 센서가 둘 이상이면 YAML의 `sources`에서 메시지 종류별 src를 고른다. 영상과 로그, 계획 항로, 보정 파일을 [동일 항차로 보관](sea-trial-data.ko.md)한다.
 
 ## 3. 입력 형식과 동기화
 

@@ -401,10 +401,16 @@ input[type="checkbox"] {
   color: var(--ink);
   margin-top: 5px;
 }
+#navigationFeed {
+  margin: 0 18px 10px;
+  color: var(--ink);
+  font: 13px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
 .feed {
   padding-bottom: 10px;
 }
-#packets {
+#sensorScroll {
   max-height: 235px;
   overflow: auto;
 }
@@ -923,7 +929,7 @@ form > .bar:last-child {
   .feed {
     position: relative;
   }
-  #packets {
+  #sensorScroll {
     position: absolute;
     inset: 60px 0 6px;
     max-height: none;

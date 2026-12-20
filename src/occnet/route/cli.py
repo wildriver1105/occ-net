@@ -1,4 +1,4 @@
-"""Offline chart overlay commands. The optional gateway logger never transmits."""
+"""Offline chart overlay commands. The optional logger never controls the vessel."""
 
 import csv
 import json
@@ -9,6 +9,8 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 import typer
+
+from .gateway import inspect_log, messages, navigation_row
 
 app = typer.Typer(
     no_args_is_help=True, help="Sea-trial video alignment and route diagnostics."
@@ -106,16 +108,13 @@ def replay_cmd(
         raise typer.Exit(1)
 
 
-def save_messages(stream, output):
+def save_messages(stream, output, raw_socket=None):
     # Use one wall-clock anchor, then monotonic elapsed time to survive clock adjustments.
     anchor = time.time() - time.monotonic()
-    for line in stream:
+    for row in messages(stream, raw_socket):
         now = anchor + time.monotonic()
-        try:
-            row = json.loads(line)
-        except (ValueError, UnicodeError):
-            continue
-        if isinstance(row, dict) and row.get("type") in (
+        nav = navigation_row(row) if raw_socket is not None else None
+        if nav is not None or row.get("type") in (
             "position",
             "gnss",
             "heading",
@@ -134,25 +133,44 @@ def save_messages(stream, output):
             "engine",
             "variation",
         ):
+            if nav is not None:
+                row = nav
             row["timestamp"] = now
             output.write(json.dumps(row) + "\n")
             output.flush()
 
 
 @app.command()
-def record(host: str, out: Path = typer.Option(..., "--out", "-o"), port: int = 11050):
+def record(
+    host: str,
+    out: Path = typer.Option(..., "--out", "-o"),
+    port: int = 11050,
+    axiom: bool = typer.Option(
+        False, "--axiom", help="Request RAW ON and record navigation PGNs"
+    ),
+):
     """Save timestamped navigation messages from a read-only TCP connection until Ctrl+C."""
     try:
         with socket.create_connection((host, port), timeout=10) as sock:
-            sock.settimeout(None)
+            sock.settimeout(12 if axiom else None)
             with sock.makefile("rb") as stream, out.open("x") as output:
                 typer.echo(f"Recording to {out}. Ctrl+C to finish.")
-                save_messages(stream, output)
+                save_messages(stream, output, sock if axiom else None)
             typer.echo("Gateway disconnected.", err=True)
             raise typer.Exit(1)
     except KeyboardInterrupt:
         typer.echo("Stopped.")
     except OSError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@app.command("axiom-log")
+def axiom_log(log: Path = typer.Argument(..., exists=True, dir_okay=False)):
+    """Inspect one timestamped gateway JSONL for navigation sources and gaps."""
+    try:
+        with log.open(encoding="utf-8-sig") as stream:
+            typer.echo(json.dumps(inspect_log(stream), ensure_ascii=False, indent=2))
+    except (TypeError, ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
 

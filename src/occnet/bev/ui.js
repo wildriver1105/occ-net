@@ -1334,7 +1334,48 @@ function packets() {
     row.lastChild.textContent = JSON.stringify(r, null, 2);
   });
 }
+function navigationFeed({ axiom, resonance }) {
+  const panel = $("navigationFeed");
+  const labels = {
+    active: "안내 중", inactive: "안내 없음", stale: "수신 만료",
+    waiting: "대기", terminated: "안내 종료", unavailable: "연결 오류",
+  };
+  const lines = [];
+  if (resonance) {
+    const r = resonance;
+    lines.push("Resonance · " + labels[r.status] +
+      (r.latlon ? " · 경유지 " + (r.index + 1) + "/" + r.total : ""));
+  }
+  if (axiom) {
+    const a = axiom, g = a.gateway || {}, h = g.health;
+    if (g.fw) lines.push("SeaTalk " + g.fw + (g.via ? " · " + g.via : ""));
+    if (h) {
+      const bus = h.state !== "running" ? h.state :
+        h.receiving == null ? "비교 대기" : h.receiving ? "수신 중" : "수신 증가 없음";
+      lines.push("CAN " + bus + " · 누락 " + (h.rxMissed ?? "—") +
+        " · TCP 드롭 " + (h.netDrops ?? "—"));
+    }
+    if (g.seen_since_boot)
+      lines.push("부팅 후 관측 PGN · " + (g.seen_since_boot.join(", ") || "없음"));
+    lines.push("NMEA 항로 · " + (a.src == null ? "관찰만" : "선택 SRC " + a.src)
+      + (a.raw ? " · RAW 켜짐" : a.raw === false ? " · RAW 꺼짐" : " · RAW 응답 대기") + (a.errors ? " · 오류 " + a.errors : ""));
+    for (const r of a.sources) {
+      const leg = r.leg, page = r.last_route_page;
+      lines.push("SRC " + r.src + (r.product ? " " + r.product : "") + " · " + labels[r.status] +
+        (leg ? " · WP " + (leg.waypoint_id ?? "—") + " · " + fmt(leg.distance_m) + " m" : "") +
+        (r.xte ? " · XTE " + fmt(r.xte.xte_m, 2) + " m" : "") +
+        (page ? " · 마지막 수신 " + page.name + " (" + page.waypoints.length + "개)" : ""));
+    }
+  }
+  panel.hidden = !lines.length;
+  panel.replaceChildren(...lines.map((line) => {
+    const row = document.createElement("div");
+    row.textContent = line;
+    return row;
+  }));
+}
 function render(s) {
+  navigationFeed(s);
   state = s;
   radarStatus(s.radar);
   trafficStatus(s.traffic);
@@ -2178,7 +2219,7 @@ function dialog(edit) {
     for (const k of ["sensor", "live", ...(info.replay ? ["replay"] : [])])
       select.add(new Option(modes[k], k, false, k === connection.mode));
     $("fields").append(select);
-    const host = field("게이트웨이 IPv4", connection, "host", "text"),
+    const host = field("게이트웨이 IPv4 또는 seatalk.local", connection, "host", "text"),
       port = field("TCP 포트", connection, "port");
     const note = line("");
     select.onchange = () => {

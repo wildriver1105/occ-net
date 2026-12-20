@@ -13,6 +13,7 @@ import cv2
 from ..capture import CameraRig
 from ..devices import Device
 from ..route.ais import TTL
+from ..route.gateway import messages, navigation_row
 from ..route.navigation import Timeline, Unavailable, timestamp
 from ..route.replay import frame_clock
 
@@ -22,6 +23,7 @@ class Receiver:
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self.navigation = None
         self.lock = threading.RLock()
         self.rows = deque(maxlen=8192)
         self.ais_rows = deque(maxlen=4096)
@@ -34,12 +36,17 @@ class Receiver:
     def receive(self, sock, log, trim_only=False):
         try:
             with sock.makefile("rb") as stream:
-                for line in stream:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
+                monitor = not trim_only and self.navigation is not None
+                for row in messages(stream, sock if monitor else None):
+                    nav = navigation_row(row) if monitor else None
+                    if nav is not None:
+                        row = nav
+                        with self.lock:
+                            row["timestamp"] = time.monotonic() + self.anchor
+                            log.write(json.dumps(row) + "\n")
+                            self.navigation.ingest(row)
                         continue
-                    if not isinstance(row, dict) or row.get("type") not in (
+                    if row.get("type") not in (
                         "position",
                         "ais_raw",
                         "gnss",
@@ -114,6 +121,9 @@ class Receiver:
         try:
             timeline = Timeline(None, self.cfg, rows=rows)
         except ValueError as exc:
+            if self.navigation and str(exc).startswith("Select one "):
+                # Keep recording during source discovery, without mixing sensor fixes.
+                raise Unavailable(str(exc)) from exc
             if str(exc).startswith("Missing "):
                 raise Unavailable("waiting_for_sensors") from exc
             raise
@@ -124,8 +134,9 @@ class Receiver:
 
 
 @contextmanager
-def connected(host, port, cfg, output, *, trim_endpoint=None):
+def connected(host, port, cfg, output, *, trim_endpoint=None, navigation=None):
     receiver = Receiver(cfg)
+    receiver.navigation = navigation
     receiver.separate_trim = trim_endpoint is not None
     with ExitStack() as stack:
         sockets = [
@@ -143,7 +154,8 @@ def connected(host, port, cfg, output, *, trim_endpoint=None):
         log = stack.enter_context(output.open("x", buffering=1))
         readers = []
         for i, sock in enumerate(sockets):
-            sock.settimeout(5)
+            # canhealth is sent every five seconds even when the CAN bus is silent.
+            sock.settimeout(12 if i == 0 and navigation is not None else 5)
             reader = threading.Thread(
                 target=receiver.receive, args=(sock, log, i == 1), daemon=True
             )

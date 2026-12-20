@@ -7,6 +7,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from ipaddress import ip_address
 import json
+import socket
 from queue import SimpleQueue, Empty
 from uuid import uuid4
 from pathlib import Path
@@ -28,6 +29,8 @@ from ..farms.mapper import encode, publish
 from ..farms.stream import connected
 from ..route.navigation import read_route, ecef, Unavailable, coordinates, Local
 from .destination import direct
+from ..route.axiom import Navigation
+from ..route.resonance import polling
 
 
 def gateway(host, port):
@@ -100,6 +103,8 @@ class Dashboard:
         self.landmarks = landmarks
         self.voyage_id = voyage_id
         self.trim_endpoint = None
+        self.axiom = self.resonance = False
+        self.axiom_src = None
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.destination = None
@@ -170,7 +175,7 @@ class Dashboard:
                 sequences=[r.sequence for r in (self.canoe, self.canoe_alt) if r],
                 videoNames=list(self.videos),
                 landmarks=bool(self.landmarks),
-                host=self.host,
+                host=self.host or ("seatalk.local" if self.axiom else ""),
                 port=self.port,
             )
 
@@ -200,7 +205,15 @@ class Dashboard:
             if mode == "replay" and not self.videos:
                 raise ValueError("녹화 파일을 지정하세요.")
             if mode in ("live", "sensor"):
-                host, port = gateway(req["host"], req["port"])
+                host = req["host"]
+                if host == "seatalk.local":
+                    try:
+                        host = socket.gethostbyname(host)
+                    except OSError as exc:
+                        raise ValueError(
+                            "seatalk.local 주소를 찾지 못했습니다. 게이트웨이 전원과 같은 Wi-Fi 연결을 확인하세요."
+                        ) from exc
+                host, port = gateway(host, req["port"])
             if mode == "live":
                 if not self.preview_lock.acquire(timeout=2):
                     raise ValueError("카메라 미리보기를 종료한 뒤 다시 시도하세요.")
@@ -347,6 +360,12 @@ class Dashboard:
                 or req.get("session") != self.session
             ):
                 raise ValueError("현재 연결을 확인하세요.")
+            if self.mode in ("live", "sensor") and (
+                self.resonance or self.axiom_src is not None
+            ):
+                raise ValueError(
+                    "외부 항로 사용 중입니다. 원본 장비에서 목적지를 변경하세요."
+                )
             if req.get("clear") is True:
                 self.crossing = None
                 self.destination = None
@@ -480,7 +499,10 @@ class Dashboard:
                     cfg,
                     session / "gateway.jsonl",
                     trim_endpoint=self.trim_endpoint,
+                    navigation=Navigation(self.axiom_src) if self.axiom else None,
                 ) as receiver:
+                    if self.resonance:
+                        receiver.resonance = stack.enter_context(polling())
                     with closing(
                         live(receiver, self.profile, self.mode == "live", self.stop)
                     ) as stream:
@@ -498,6 +520,17 @@ class Dashboard:
         feed = self.radar.feed if self.mode in ("live", "sensor") else None
         scan = feed.active() if feed else None
         destination, permission = self.destination, self.crossing
+        external = {}
+        if getattr(timeline, "navigation", None) is not None:
+            with timeline.lock:
+                external["axiom"], goal = timeline.navigation.snapshot(
+                    time.monotonic() + timeline.anchor
+                )
+            if self.axiom_src is not None:
+                destination, permission = goal, None
+        if getattr(timeline, "resonance", None):
+            external["resonance"] = timeline.resonance()
+            destination, permission = external["resonance"].get("latlon"), None
         state = engine.process(
             frames,
             timeline,
@@ -512,6 +545,7 @@ class Dashboard:
             observations=self.observations,
             radar=scan,
         )
+        state.update(external)
         if scan:
             state.update(
                 radar_id=feed.id,
