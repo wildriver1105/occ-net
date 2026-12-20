@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from .detour import peak, priority_map, straight_strip, strip_pixels
-from .maneuver import KNOT, unit, visible_band, sweep
+from .maneuver import KNOT, bow_guide, unit, visible_band, sweep
 
 
 @dataclass(frozen=True)
@@ -327,6 +327,7 @@ def plan_sail(
         if score >= cost:
             continue
         cost = score
+        winner = i, a
         peak_rate = float(np.max(abs(rate[i, :b])))
         radii = speed[i, :b] / np.maximum(1e-12, abs(rate[i, :b]))
         detail = dict(
@@ -356,5 +357,10 @@ def plan_sail(
                 end_s=float(times[b - 1]),
                 start_s=float(times[a]),
             ),
+        )
+    if best is not None:
+        i, a = winner
+        best["guide"] = bow_guide(
+            view, ref, ne[i, : a + 1] + ref, yaw[i, : a + 1], length, beam, layer, best
         )
     return (best, "sail") if best else (None, "no_sail")

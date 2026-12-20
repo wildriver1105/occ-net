@@ -778,6 +778,8 @@ function camera() {
                     ? "선회 센서값 확인"
                     : "수면 확인 범위 부족"))
                 : "항로를 표시할 화면 없음";
+  if (plan?.bow_gap_m != null || plan?.sail?.bow_gap_m != null)
+    $("planView").textContent += " · 선수 쪽 옅은 띠는 선폭 참고용";
   if (cam?.motion) {
     const m = cam.motion;
     $("mountView").textContent +=

@@ -155,6 +155,61 @@ def visible_band(view, ne, yaw, length, beam):
     return view.project(xyz.reshape(-1, 3)).reshape(bands.shape)
 
 
+def bow_guide(view, ref, ne, yaw, length, beam, hidden, path):
+    """Display only the contiguous visible approach to the selected path.
+
+    The centre and both beam edges can be visible before the stern corners
+    enter the image. This is not a swept-hull clearance or a new waypoint.
+    """
+    forward = unit(yaw[0])
+    along = (ne - ref) @ forward
+    if len(ne) < 2 or along[-1] <= length / 2 or np.any(np.diff(along) <= 0):
+        return None
+    # Densify in metres, then project through this exposure's calibrated lens.
+    # Keep rollout stations so that the turn and drift survive interpolation.
+    start = max(length / 2, along[0])
+    n = min(256, math.ceil((along[-1] - start) / 0.04))
+    stations = np.union1d(np.linspace(start, along[-1], n + 1), along[along > start])
+    points = np.column_stack([np.interp(stations, along, axis) for axis in ne.T])
+    angles = np.interp(stations, along, np.unwrap(yaw))
+    band = visible_band(view, points[None], angles[None], length, beam)[0, :5]
+    # Match the already selected seam exactly, including geometric routes.
+    band[0, -1] = path["pixels"][0]
+    band[1:3, -1] = path["edges"][:, 0]
+    band[3:5, -1] = path["outer"][:, 0]
+    invalid = np.flatnonzero(~np.isfinite(band).all(axis=(0, 2)))
+    first = int(invalid[-1] + 1) if len(invalid) else 0
+    if first >= len(stations) - 1:
+        return None
+    # Walk back from the seam, stopping at the first occlusion or exclusion.
+    # Check filled strips, including both propulsion-specific safety margins.
+    h, w = hidden.shape
+    scale = np.array([w / view.cam.width, h / view.cam.height])
+    layer = hidden.astype(np.uint8, copy=False)
+    last = len(stations) - 1
+
+    def blocked(j):
+        return peak(layer, strip_pixels(band[3:5, j:], scale))
+
+    if blocked(first):
+        lo, hi = first, last
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if blocked(mid):
+                lo = mid
+            else:
+                hi = mid
+        first = hi
+    if first == last:
+        return None
+    return dict(
+        pixels=band[0, first:].tolist(),
+        edges=band[1:3, first:].tolist(),
+        outer=band[3:5, first:].tolist(),
+        bow_gap_m=round(float(stations[first] - length / 2), 3),
+    )
+
+
 def sweep(uv, layer, priority, scale, stride):
     """Overlapping convex hulls include bow/stern swing between samples."""
     points = np.floor(uv[5:] * scale).astype(np.int32)
@@ -269,6 +324,7 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
         if value <= score or gain <= 0:
             continue
         score = value
+        winner = i, a
         peak_rate = float(np.max(abs(rate[i, :b])))
         best = dict(
             ne=points + ref,
@@ -289,6 +345,11 @@ def plan(view, ref, target, hidden, beam, length, previous, objects, heading, mo
         )
         if i == direct and clear_course is not None and change <= 0.05:
             break
+    if best is not None:
+        i, a = winner
+        best["guide"] = bow_guide(
+            view, ref, ne[i, : a + 1] + ref, yaw[i, : a + 1], length, beam, layer, best
+        )
     return (
         (best, "replan" if best["detour"] else "direct")
         if best

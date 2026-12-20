@@ -308,6 +308,26 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
       ? `시험용 폴라 · 최소 반경 ${r.motion.limits.radius_m} m · 진풍 ${r.motion.wind_from_deg}°에서 ${r.motion.wind_kn} kn · 조류 ${r.motion.current_to_deg}°로 ${r.motion.current_kn} kn · 직진 폭 겹침 ${reasons.join(", ") || "미검출"}`
       : "";
   }
+  function bowGuide(guide, sail) {
+    if (!guide) return;
+    const tone = sail ? "#47ffe2" : "#ff65b7";
+    ctx.save();
+    line(
+      guide.edges[0].concat(guide.edges[1].slice().reverse()),
+      tone + "21",
+      1,
+      true,
+    );
+    ctx.globalAlpha = 0.86;
+    for (const side of guide.edges) line(side, tone, 3);
+    ctx.setLineDash([11, 9]);
+    for (const side of guide.outer)
+      line(side, sail ? "#adfff0" : "#ffc4e6", 2);
+    ctx.setLineDash(sail ? [17, 17] : [8, 9]);
+    line(guide.pixels, sail ? "#032526" : "#310e28", 10);
+    line(guide.pixels, tone, 6);
+    ctx.restore();
+  }
   function repaint() {
     if (!active) return;
     const { photo, raw, r } = active;
@@ -322,6 +342,8 @@ ${turn.min_radius_m == null ? "직진" : "최소 반경 " + fixed(turn.min_radiu
       ctx.save();
       ctx.scale(view.width / 2048, view.height / 1152);
       ctx.lineCap = ctx.lineJoin = "round";
+      if (enabled("Path") && r.pixels.length) bowGuide(r.guide, false);
+      if (enabled("Sail") && r.sail?.pixels.length) bowGuide(r.sail.guide, true);
       if (enabled("Path") && r.pixels.length) {
         line(
           r.edges[0].concat(r.edges[1].slice().reverse()),

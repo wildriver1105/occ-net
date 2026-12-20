@@ -314,6 +314,7 @@ class Calculation:
             if path:
                 info.update(
                     pixels=path["pixels"].tolist(),
+                    guide=path.get("guide"),
                     edges=path["edges"].tolist(),
                     outer=path["outer"].tolist(),
                     reach_m=path["reach_m"],

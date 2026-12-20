@@ -56,10 +56,19 @@ def font(size, weight=5):
 def draw(frame, r, trace):
     image = cv2.resize(frame, (1088, 612), interpolation=cv2.INTER_AREA)
     if r["pixels"]:
+        guide = r.get("guide")
         paint_band(
             image,
             np.array(r["edges"]) * 1088 / 2048,
             np.array(r["outer"]) * 1088 / 2048,
+            guide=(
+                {
+                    key: np.array(guide[key]) * 1088 / 2048
+                    for key in ("edges", "outer", "pixels")
+                }
+                if guide
+                else None
+            ),
         )
         pts = np.rint(np.array(r["pixels"]) * 1088 / 2048 * 16).astype(np.int32)
         for color, width in [((41, 13, 32), 7), ((174, 69, 255), 4)]:

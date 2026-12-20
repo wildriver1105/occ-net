@@ -9,7 +9,7 @@ from scipy.ndimage import gaussian_filter1d
 from ..route.navigation import ecef
 from .detour import choose
 from .debris import exclude
-from .maneuver import plan
+from .maneuver import bow_guide, plan
 from .sailing import plan_sail
 
 MAX_DISTANCE = 20000.0
@@ -90,7 +90,7 @@ def cross_sections(view, points, half_width):
     return view.project(np.column_stack([band, np.zeros(len(band))])).reshape(2, -1, 2)
 
 
-def paint_band(image, edges, outer=None, *, sailing=False):
+def paint_band(image, edges, outer=None, *, sailing=False, guide=None):
     """Use subpixel coordinates for the beam strip and its clearance limits."""
 
     def fixed(p):
@@ -98,11 +98,39 @@ def paint_band(image, edges, outer=None, *, sailing=False):
 
     poly = np.concatenate([edges[0], edges[1, ::-1]])
     ink = (212, 240, 65) if sailing else (174, 69, 255)
-    guide = (234, 250, 166) if sailing else (214, 162, 255)
+    rim = (234, 250, 166) if sailing else (214, 162, 255)
+    if guide:
+        # Leave this out of the central route mask and camera ranking.
+        near = np.asarray(guide["edges"])
+        near_outer = np.asarray(guide["outer"])
+        centre = np.asarray(guide["pixels"])
+        underlay = image.copy()
+        cv2.fillPoly(
+            image,
+            [fixed(np.vstack((near[0], near[1, ::-1])))],
+            ink,
+            cv2.LINE_AA,
+            shift=8,
+        )
+        cv2.addWeighted(underlay, 0.88, image, 0.12, 0, image)
+        width = max(1, round(image.shape[1] / 750))
+        for edge in near:
+            cv2.polylines(image, [fixed(edge)], False, ink, width, cv2.LINE_AA, shift=8)
+        for line in (*near_outer, centre):
+            for k in range(0, len(line) - 1, 5):
+                cv2.polylines(
+                    image,
+                    [fixed(line[k : k + 3])],
+                    False,
+                    ink if line is centre else rim,
+                    width * 2 if line is centre else width,
+                    cv2.LINE_AA,
+                    shift=8,
+                )
     tint = image.copy()
     cv2.fillPoly(tint, [fixed(poly)], ink, cv2.LINE_AA, shift=8)
     cv2.addWeighted(image, 0.74, tint, 0.26, 0, image)
-    for lines, color in [(outer, guide), (edges, ink)]:
+    for lines, color in [(outer, rim), (edges, ink)]:
         if lines is not None:
             for line in lines:
                 cv2.polylines(
@@ -304,6 +332,23 @@ class WaterTrack:
                 path = water_path(view, ref, target, hidden, beam, length)
                 if path is not None:
                     self.method = "replan"
+            if path is not None and heading is not None:
+                # Geometry-only mode has no timed manoeuvre. Join the bow to
+                # the first visible section without extending the route itself.
+                tangent = path["ne"][1] - path["ne"][0]
+                yaw = np.array(
+                    [math.radians(heading), math.atan2(tangent[1], tangent[0])]
+                )
+                path["guide"] = bow_guide(
+                    view,
+                    ref,
+                    np.stack([ref, path["ne"][0]]),
+                    yaw,
+                    length,
+                    beam,
+                    hidden,
+                    path,
+                )
         if path is not None and path["detour"]:
             axis = view.local.ne(target) - ref
             lateral = (path["ne"] - ref) @ np.array([-axis[1], axis[0]])

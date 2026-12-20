@@ -333,6 +333,7 @@ class Engine:
                             detour=path["detour"],
                             side=path.get("side"),
                             maneuver=path.get("maneuver"),
+                            bow_gap_m=(path.get("guide") or {}).get("bow_gap_m"),
                             reach_m=path["reach_m"],
                             candidate=(local @ body).tolist(),
                         )
@@ -343,7 +344,13 @@ class Engine:
                 def paint(path, sailing=False):
                     line = np.zeros(image.shape[:2], np.uint8)
                     if path is not None:
-                        paint_band(image, path["edges"], path["outer"], sailing=sailing)
+                        paint_band(
+                            image,
+                            path["edges"],
+                            path["outer"],
+                            sailing=sailing,
+                            guide=path.get("guide"),
+                        )
                         pixels = np.rint(path["pixels"] * 256).astype(np.int32)
                         cv2.polylines(
                             line,
