@@ -1431,3 +1431,19 @@ form > .bar:last-child {
   text-align: left;
   font: 13px/1.55 system-ui, sans-serif;
 }
+#encPane {
+  background: #0b1821;
+  border-top: 1px solid var(--line);
+  padding: 12px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#encPane .radarInputs { margin-top: 10px; align-items: center; }
+#encPane input { max-width: 100%; min-width: 0; }
+#encPane p { margin: 8px 0; }
+#encPane b:nth-child(1) { color: #60dbca; }
+#encPane b:nth-child(2) { color: #99afff; }
+#encPane b:nth-child(3), #encError { color: #ff9689; }
+#encPane b:nth-child(4) { color: #dda66a; }

@@ -166,6 +166,11 @@ class Window:
                 layers.append(
                     dict(
                         layer=layer,
+                        flow_deg=attrs["ORIENT"]
+                        if layer == "TSSLPT"
+                        and attrs.get("CATTSS") == 1
+                        and 0 <= attrs.get("ORIENT", -1) < 360
+                        else None,
                         rings=[
                             (np.array(r.coords) @ body).round(2).tolist() for r in rings
                         ],
@@ -179,6 +184,42 @@ class Window:
             layers=layers,
             protected=[s.mmsi for s in self.protected],
         )
+
+    def reference_warning(self, goal):
+        """First constraint along the unsteered reference, not a feasible rollout."""
+        distance = np.linalg.norm(goal)
+        if distance < 1e-6:
+            return None
+        direction = goal / distance
+        line = sh.LineString([(0, 0), direction * min(distance, DISPLAY)])
+        hits = []
+
+        def mark(reason, intersection):
+            if not intersection.is_empty:
+                hits.append((intersection.distance(self.point), reason))
+
+        mark("coverage", line.difference(self.cover.buffer(-self.radius)))
+        for layer, area in self.hard:
+            if area.distance(line) <= self.radius:
+                mark(layer, line.intersection(area.buffer(self.radius)))
+        for _, flow, buffered in self.lanes:
+            if flow is None or direction @ flow < math.cos(ANGLE):
+                mark(
+                    "tss_flow" if flow is not None else "tss_unknown",
+                    line.intersection(buffered),
+                )
+        for area, axis in self.channels:
+            if axis is None or abs(direction @ axis[0]) < math.cos(math.radians(40)):
+                mark(
+                    "channel_unknown" if axis is None else "channel_cross",
+                    line.intersection(area.buffer(self.radius)),
+                )
+            elif area.covers(self.point):
+                mark("channel_edge", line.difference(area.buffer(-self.radius)))
+        if hits:
+            metres, reason = min(hits)
+            return dict(reason=reason, distance_m=round(metres, 1))
+        return None
 
     def reject(self, mode, reason):
         self.refused[mode] = reason

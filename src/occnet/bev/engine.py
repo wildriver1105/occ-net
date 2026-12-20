@@ -203,6 +203,10 @@ class Engine:
             window = chart.local(origin, vessel, crossing)
             window.protect(traffic)
             state["chart"] = window.report(body)
+            if destination is not None and route is not None:
+                state["chart"]["warning"] = window.reference_warning(
+                    origin.ne(route[1])
+                )
         state["traffic"] = traffic.report(body)
         cells = {}
         for frame in frames:

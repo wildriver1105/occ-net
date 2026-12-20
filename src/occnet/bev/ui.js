@@ -427,6 +427,113 @@ function plotTraffic(c, radius, xy) {
   }
   c.restore();
 }
+const encLabels = {
+  TSSLPT: "통항분리 통항로", FAIRWY: "협수로 후보", TSELNE: "분리선",
+  TSEZNE: "분리대", ISTZNE: "연안통항대", PRCARE: "주의 해역",
+  TSSCRS: "통항 교차부", TSSRON: "회전수역", LNDARE: "육지",
+  DEPARE: "수심 여유 부족·미상", DRGARE: "준설 수심 부족·미상", UNSARE: "미측량 구역",
+  channel_edge: "항로 경계 여유 부족", channel_cross: "항로 횡단 확인 필요",
+  channel_unknown: "항로 축·방향 확인 필요", tss_flow: "통항 방향 또는 횡단각 불일치",
+  tss_unknown: "IMO 채택·통항 방향 확인 필요", non_impede: "통항 선박 진로 방해 우려",
+  coverage: "해도 범위 이탈",
+};
+function encHold(plan) {
+  return "해도 조건으로 보류 · " + (encLabels[plan?.chart_reason] || "현장 확인 필요");
+}
+function encZone(z) {
+  const label = encLabels[z.layer] || z.layer;
+  if (z.layer !== "TSSLPT") return label;
+  return label + (z.CATTSS === 1 && z.ORIENT >= 0 && z.ORIENT < 360
+    ? " · 진방위 " + fmt(z.ORIENT, 1) + "°" : " · 적용 확인 필요");
+}
+function encStatus(s) {
+  const a = s.chart, zones = a?.nearby || [];
+  const here = zones.filter(z => z.inside).map(encZone);
+  const near = zones.filter(z => !z.inside)
+    .map(z => encZone(z) + " " + fmt(z.distance_m, 0) + " m");
+  const line = $("encStatus");
+  line.className = a?.status === "outside" || a?.crossing ? "aisAlert" : "";
+  line.textContent = !a ? "미등록 · 해도 제약 꺼짐"
+    : a.status === "waiting" ? "위치·자세 대기"
+    : a.status === "outside" ? "해도 범위 밖 · 추천 보류"
+    : here.join(" / ") || (near.length ? "접근 구역 · " + near[0] : "반경 500 m 내 표시된 통항 구역 없음");
+  if (a?.warning) {
+    line.className = "aisAlert";
+    line.textContent += " · 목적지 직선 " + fmt(a.warning.distance_m, 0) + " m 앞 " +
+      (encLabels[a.warning.reason] || "해도 확인");
+  }
+  if (a?.crossing) line.textContent += " · 횡단 검토 중";
+  if (a?.protected?.length) line.textContent += " · 통항선 주의 " + a.protected.length + "척";
+  $("encSource").textContent = a?.source || "S-57 셀을 변환한 GeoJSON을 입력 대기 상태에서 등록하세요.";
+  $("encNear").textContent = near.slice(0, 4).join(" / ");
+  $("encFile").disabled = s.mode !== "stop";
+  $("encClear").disabled = !a || s.mode !== "stop";
+  $("encCross").disabled = paused || a?.status !== "active" || s.destination?.status !== "tracking";
+  $("encCross").textContent = a?.crossing ? "횡단 검토 중지" : "불가피한 횡단 검토 · 2분";
+  $("encCross").setAttribute("aria-pressed", String(!!a?.crossing));
+}
+$("encToggle").onclick = () => {
+  const pane = $("encPane");
+  pane.hidden = !pane.hidden;
+  $("encToggle").setAttribute("aria-expanded", String(!pane.hidden));
+};
+async function changeChart(payload) {
+  $("encError").textContent = "";
+  try {
+    if (payload instanceof File) {
+      if (payload.size >= 16 * 1024 * 1024) throw Error("16 MB 미만의 해도 파일을 선택하세요.");
+      payload = { data: JSON.parse(await payload.text()) };
+    }
+    await deviceRequest("/chart", payload, new AbortController());
+  } catch (e) {
+    $("encError").textContent = e.message;
+  }
+}
+$("encFile").onchange = async e => {
+  const file = e.target.files[0];
+  if (file) await changeChart(file);
+  e.target.value = "";
+};
+$("encClear").onclick = () => changeChart({clear: true});
+$("encCross").onclick = () => changeChart({session: state.session, crossing: !state.chart?.crossing});
+
+function plotEnc(c, radius, xy) {
+  if (!state.pose || !state.chart?.layers) return;
+  c.save();
+  c.beginPath();
+  c.arc(0, 0, Math.min(radius, 500 * scale), 0, 2 * Math.PI);
+  c.clip();
+  for (const zone of state.chart.layers) {
+    const color = {FAIRWY: "#60dbca", TSSLPT: "#99afff", M_COVR: "#f5d994",
+      LNDARE: "#d9a76a", DEPARE: "#dda66a", DRGARE: "#dda66a"}[zone.layer] || "#ff816f";
+    c.beginPath();
+    for (const ring of zone.rings) {
+      ring.forEach((p, i) => {
+        const [x, y] = xy(p);
+        if (i) c.lineTo(x, y);
+        else c.moveTo(x, y);
+      });
+    }
+    if (zone.layer !== "TSELNE" && zone.layer !== "M_COVR") {
+      c.fillStyle = color + (zone.layer === "TSEZNE" ? "52" : "24");
+      c.fill("evenodd");
+    }
+    c.strokeStyle = color;
+    c.lineWidth = zone.layer === "TSELNE" ? 3 : 1.3;
+    c.stroke();
+    if (zone.flow_deg != null) {
+      c.save();
+      c.clip("evenodd");
+      c.rotate((zone.flow_deg - state.pose.heading) * rad);
+      for (let x = -radius; x < radius; x += 82)
+        for (let y = -radius; y < radius; y += 82)
+          path(c, [[x-5, y+4], [x, y-4], [x+5, y+4]], color+"b0", 2);
+      c.restore();
+    }
+  }
+  c.restore();
+}
+
 function chart() {
   const [c, w, h] = surface("map"),
     range = parseInt($("range").value),
@@ -472,6 +579,7 @@ function chart() {
       "#7294a7",
     );
   }
+  plotEnc(c, radius, xy);
   plotRadar(c, radius, xy);
   const p = state.pose;
   if (!p) {
@@ -537,7 +645,7 @@ function chart() {
     );
     c.setLineDash([]);
     const course =
-      focus?.candidate ?? (focus?.status === "unverified" ? [] : state.route);
+      focus?.candidate ?? (focus?.status === "unverified" || (state.chart && state.destination) ? [] : state.route);
     if (course.length > 1) {
       const line = course.map(xy);
       path(c, line, "#ff45ae44", state.vessel.beam_m * scale);
@@ -1063,6 +1171,8 @@ function camera() {
                     visibility: "시야 불량",
                     no_clearance: "통과 폭 미확보",
                     missing_scene: "수면 분할 영상 필요",
+                    chart_hold: encHold(plan),
+                    missing_motion: "해도 검토에 선회 성능·센서 필요",
                     colregs_hold: "피항 조건과 이격을 충족하는 후보 없음 · 즉시 상황 확인",
                     ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
                     ais_missing_motion: "AIS 접근 · 선회 성능 입력 필요",
@@ -1102,6 +1212,8 @@ function camera() {
           polar_angle: "폴라 풍각 밖",
           polar_wind: "폴라 풍속 밖",
           ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
+          chart_hold: encHold(sail),
+          missing_motion: "선회 성능·센서 필요",
           colregs_hold: "피항 조건과 이격을 충족하는 후보 없음 · 즉시 상황 확인",
           no_sail: "범주 공간 미확보",
           no_vmg: "전진 불가",
@@ -1226,6 +1338,7 @@ function render(s) {
   state = s;
   radarStatus(s.radar);
   trafficStatus(s.traffic);
+  encStatus(s);
   showModes();
   const p = s.pose,
     mode = s.mode;

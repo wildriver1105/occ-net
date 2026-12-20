@@ -106,6 +106,14 @@ class ChartTests(unittest.TestCase):
         self.assertIsNone(trial(window(feature("DEPARE", DRVAL1=0))))
         self.assertIsNotNone(trial(window(feature("DEPARE", DRVAL1=100))))
 
+    def test_reference_warning_precedes_tactical_rejection(self):
+        w = window(feature("TSELNE", sh.LineString([(220, -30), (220, 30)])))
+        self.assertIsNotNone(trial(w))
+        self.assertIsNone(w.reference_warning(np.array([150.0, 0.0])))
+        warning = w.reference_warning(np.array([550.0, 0.0]))
+        self.assertEqual(warning["reason"], "TSELNE")
+        self.assertAlmostEqual(warning["distance_m"], 220 - w.radius, 1)
+
     def test_unconfirmed_zones(self):
         for f in [
             feature("TSSLPT", CATTSS=1),
@@ -193,7 +201,7 @@ class ChartTests(unittest.TestCase):
                 Chart(d)
         app = Dashboard(Profile.load(Path("configs/vessel.yaml")), Path("out"))
         app.set_chart(dict(data=data(feature("FAIRWY"))))
-        self.assertEqual(json.loads(app.chart_snapshot())["chart"]["status"], "waiting")
+        self.assertEqual(json.loads(app.snapshot())["chart"]["status"], "waiting")
         with self.assertRaises(ValueError):
             app.set_chart(dict(crossing=True))
         app.mode = "sensor"

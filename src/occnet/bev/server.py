@@ -123,8 +123,13 @@ class Dashboard:
         self.port = 11050
         self.set_state(dict(status="stopped"))
 
+    def encode_state(self, data):
+        if self.chart is not None and "chart" not in data:
+            data = dict(data, chart=dict(source=self.chart.source, status="waiting"))
+        return encode(dict(data, mode=self.mode))
+
     def set_state(self, data):
-        self.last = (time.monotonic(), encode(dict(data, mode=self.mode)))
+        self.last = (time.monotonic(), self.encode_state(data))
 
     def load_trial(self, folder):
         """Serve only known filenames in the explicitly enabled trial directory."""
@@ -172,7 +177,7 @@ class Dashboard:
     def snapshot(self):
         updated, state = self.last
         if self.worker and self.worker.is_alive() and time.monotonic() - updated > 4:
-            return encode(dict(mode=self.mode, status="stale"))
+            return self.encode_state(dict(status="stale"))
         return state
 
     def close(self):
@@ -330,14 +335,7 @@ class Dashboard:
             self.chart = None if req.get("clear") is True else Chart(req["data"])
             self.crossing = None
 
-    def chart_snapshot(self):
-        snapshot = self.snapshot()
-        if self.chart is not None:
-            state = json.loads(snapshot)
-            if "chart" not in state:
-                state["chart"] = dict(source=self.chart.source, status="waiting")
-                return encode(state)
-        return snapshot
+            self.set_state(dict(status="stopped"))
 
     def set_destination(self, req):
         """Direct-to is session local and cannot skip a loaded coastal plan."""
@@ -541,6 +539,12 @@ class Dashboard:
                     for n, camera in state["cameras"].items()
                 },
             )
+            if "chart" in record:
+                # Keep decisions and nearby zones, not a copy of every chart
+                # polygon for every camera timestamp.
+                record["chart"] = {
+                    k: v for k, v in state["chart"].items() if k != "layers"
+                }
             fp.write(encode(record) + b"\n")
             fp.flush()
         self.set_state(state)
@@ -595,7 +599,7 @@ def handler(app):
             if self.path in app.clips:
                 return self.clip(app.clips[self.path])
             if self.path == "/state":
-                return self.respond(app.radar.decorate(app.chart_snapshot()))
+                return self.respond(app.radar.decorate(app.snapshot()))
             if self.path == "/info":
                 return self.respond(encode(app.info()))
             files = {

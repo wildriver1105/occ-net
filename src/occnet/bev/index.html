@@ -124,6 +124,25 @@
           </form>
           <div id="goalReadout" hidden></div>
           <div class="radarBar">
+            <button id="encToggle" type="button" aria-expanded="false" aria-controls="encPane">전자해도</button>
+            <span id="encStatus" role="status">미등록 · 해도 제약 꺼짐</span>
+          </div>
+          <div id="encPane" hidden>
+            <strong id="encSource"></strong>
+            <div class="radarInputs">
+              <input id="encFile" type="file" aria-label="항로 해도 GeoJSON 등록" accept=".geojson,.json" />
+              <button id="encClear" type="button">해제</button>
+            </div>
+            <div id="encNear"></div>
+            <div class="radarKeys">
+              <b>협수로 후보</b><b>통항 방향</b><b>분리·확인 구역</b><b>육지·수심 주의</b>
+            </div>
+            <p>주변 500 m 표시 · 목적지의 단기 경로만 검토합니다. 회색 점선은 목적지 방향입니다. 해도 최신성·수심·현지 규정을 확인하세요.</p>
+            <button id="encCross" type="button" disabled>불가피한 횡단 검토 · 2분</button>
+            <p>선장이 불가피하다고 판단할 때만 사용하세요. 선수방위가 통항 방향과 거의 직각인지 검사하며 분리선·분리대 진입은 계속 보류합니다.</p>
+            <div id="encError" role="alert"></div>
+          </div>
+          <div class="radarBar">
             <button type="button" id="radarToggle" aria-expanded="false" aria-controls="radarForm">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>
