@@ -401,6 +401,7 @@ input[type="checkbox"] {
   color: var(--ink);
   margin-top: 5px;
 }
+#collectorStatus,
 #navigationFeed {
   margin: 0 18px 10px;
   color: var(--ink);

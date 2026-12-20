@@ -30,6 +30,7 @@ from ..farms.stream import connected
 from ..route.navigation import read_route, ecef, Unavailable, coordinates, Local
 from .destination import direct
 from ..route.axiom import Navigation
+from ..route.collector import status as collector_status
 from ..route.resonance import polling
 from ..route.osean import polling as osean_polling
 
@@ -661,6 +662,8 @@ def handler(app):
                 return self.send_error(403)
             if self.path in app.clips:
                 return self.clip(app.clips[self.path])
+            if self.path == "/collector":
+                return self.respond(encode(collector_status()))
             if self.path == "/state":
                 return self.respond(app.radar.decorate(app.snapshot()))
             if self.path == "/info":

@@ -1630,6 +1630,29 @@ function config(data) {
     ...names.map((k) => new Option(k, k, false, k === choice)),
   );
 }
+async function pollCollector() {
+  const panel = $("collectorStatus");
+  try {
+    const data = await (await fetch("/collector", { signal: AbortSignal.timeout(3000) })).json();
+    panel.hidden = !data;
+    if (data) {
+      const counts = data.counts || {};
+      const labels = {
+        recording: "수집 중 · XTE " + (counts[129283] || 0) +
+          " · 목적지 " + (counts[129284] || 0) + " · 항로 " + (counts[129285] || 0) + "건",
+        connecting: "연결 시도 중",
+        waiting: "재접속 대기 · " + data.reason,
+        stale: "상태 갱신 중단",
+        unavailable: "상태 확인 불가",
+      };
+      panel.textContent = "Axiom 자동 기록 · " + labels[data.status];
+    }
+  } catch {
+    panel.hidden = true;
+  }
+  setTimeout(pollCollector, 3000);
+}
+pollCollector();
 async function poll() {
   const mark = revision;
   if (!paused && !($("routeTrial").open && !$("realtime").hidden)) {

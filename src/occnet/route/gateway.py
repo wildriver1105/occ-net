@@ -29,7 +29,7 @@ def navigation_row(row):
     return dict(type=kind, **{k: row[k] for k in FIELDS[kind] if k in row})
 
 
-def messages(stream, raw_socket=None):
+def messages(stream, raw_socket=None, *, expected_id=None):
     """Require the firmware's initial greeting before writing to any port."""
     waiting = raw_socket is not None
     for line in stream:
@@ -51,6 +51,8 @@ def messages(stream, raw_socket=None):
                 or type(row.get("raw")) is not bool
             ):
                 raise ConnectionError("SeaTalk 앱 포트와 RAW 지원 펌웨어를 확인하세요.")
+            if expected_id is not None and row.get("id") != expected_id:
+                raise ConnectionError("등록된 선박의 게이트웨이 ID와 다릅니다.")
             raw_socket.sendall(b"RAW ON\n")
             waiting = False
         yield row
