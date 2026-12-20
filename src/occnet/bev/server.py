@@ -18,6 +18,7 @@ import yaml
 from . import demo, devices
 from .profile import Profile
 from .engine import Engine
+from .signalk import Receiver as RadarReceiver
 from .learning import Ledger
 from .reef_trial import Trials
 from .stream import live, replay
@@ -102,6 +103,7 @@ class Dashboard:
         self.destination = None
         self.rail_model = None
         self.material_model = None
+        self.radar = RadarReceiver()
         self.canoe = None
         self.canoe_alt = None
         self.propulsion = ("power",)
@@ -430,6 +432,8 @@ class Dashboard:
             action = self.actions.get_nowait()
         except Empty:
             action = None
+        feed = self.radar.feed if self.mode in ("live", "sensor") else None
+        scan = feed.active() if feed else None
         state = engine.process(
             frames,
             timeline,
@@ -437,7 +441,15 @@ class Dashboard:
             action=action,
             destination=self.destination,
             propulsion=self.propulsion,
+            radar=scan,
         )
+        if scan:
+            state.update(
+                radar_id=feed.id,
+                radar_scan=scan.id,
+                radar_mount=asdict(feed.mount),
+                radar_key=feed.key,
+            )
         if getattr(timeline, "trim_failure", None):
             state["trim_failure"] = timeline.trim_failure
         state["session"] = self.session
@@ -512,7 +524,7 @@ def handler(app):
             if self.path in app.clips:
                 return self.clip(app.clips[self.path])
             if self.path == "/state":
-                return self.respond(app.snapshot())
+                return self.respond(app.radar.decorate(app.snapshot()))
             if self.path == "/info":
                 return self.respond(encode(app.info()))
             files = {
@@ -571,6 +583,7 @@ def handler(app):
                     "/preview",
                     "/destination",
                     "/propulsion",
+                    "/radar",
                     "/realtime",
                 )
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
@@ -585,6 +598,8 @@ def handler(app):
                 if not isinstance(req, dict):
                     raise ValueError("Expected settings")
                 encode(req)
+                if self.path == "/radar":
+                    return self.respond(encode(app.radar.control(req, gateway)))
                 if self.path == "/devices":
                     return self.respond(encode([asdict(d) for d in devices.scan()]))
                 if self.path == "/preview":

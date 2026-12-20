@@ -12,6 +12,7 @@ from ..geometry import FISHEYE
 from ..route.navigation import Local, Unavailable, ecef
 from ..route.projection import View, rotation
 from .motion import Motion, heave
+from .occupancy import Field, Hazards, columns
 from .maneuver_sensors import at_exposure
 from .destination import direct, WaterTrack, paint_band
 from .foreground import RailTracker
@@ -28,6 +29,7 @@ class Exposure:
     time: float  # exposure in the same clock as the navigation timeline
     image: np.ndarray
     hits: list | None = None  # injected observations for synthetic replay only
+    depth_m: np.ndarray | None = None  # optional simultaneous rectified optical Z
 
 
 def jpeg(image):
@@ -76,6 +78,7 @@ class Engine:
         self.profile = profile
         self.settings = {n: profile.settings(n) for n in profile.cameras}
         self.models = {}
+        self.fields = {}
         self.detector = detector
         self.route = route
         self.scene = scene
@@ -106,6 +109,7 @@ class Engine:
         self.rails[name] = RailTracker()
         self.surfaces[name] = SurfaceTracker(self.material_model)
         self.motion.previous.pop(name, None)
+        self.fields.pop(name, None)
         self.departure[name] = Departure()
         if name in self.references:
             self.references[name].reset()
@@ -129,6 +133,7 @@ class Engine:
         action=None,
         destination=None,
         propulsion=("power",),
+        radar=None,
     ):
         """Fuse one time slice in a common horizontal plane at reference time t."""
         vessel = self.profile.vessel
@@ -176,6 +181,11 @@ class Engine:
             state["destination"], route = direct(origin, pose.heading, destination)
         if route is not None:
             state["route"] = (origin.ne(route) @ body).tolist()
+        layer = (
+            radar.sample(t, timeline, vessel, origin, pose.heading)
+            if radar is not None
+            else None
+        )
         cells = {}
         for frame in frames:
             name = frame.camera
@@ -222,6 +232,7 @@ class Engine:
             )
             image = frame.image.copy()
             hidden = None
+            hazards = None
             detected = len(hits)
             if self.scene is not None and frame.hits is None:
                 h, w = image.shape[:2]
@@ -244,6 +255,21 @@ class Engine:
                 item.update(surface)
                 hits = [hits[i] for i in verified]
                 item["ignored_buoy_hits"] = detected - len(hits)
+                if (
+                    frame.depth_m is not None
+                    and not np.any(view.cam.dist)
+                    and view.range_scale == 1
+                ):
+                    if name not in self.fields:
+                        self.fields[name] = Field()
+                    hazards, item["occupancy"] = self.fields[name].estimate(
+                        frame.time,
+                        view,
+                        at.heading,
+                        *columns(view, frame.depth_m, maps, hidden),
+                    )
+                else:
+                    self.fields.pop(name, None)
                 hidden |= (
                     (maps[:, :, 0] < 220) | (maps[:, :, 1] >= 48) | (obstacles > 0)
                 )
@@ -289,6 +315,21 @@ class Engine:
             positioned = project_contacts(view, hits, self.limits)
             exposure_origin = Local(*vessel_frame(at, vessel))
             ref = view.local.ne(exposure_origin.origin)
+            if layer is not None:
+                # Register to one common hull-centred map, then move the
+                # fused columns into this camera's GNSS tangent plane.
+                visual = [
+                    origin.ne(ecef([hit["lat"], hit["lon"]])) @ body
+                    for hit in positioned
+                ]
+                if hazards is not None and hazards.solids is not None:
+                    visual.extend(
+                        (hazards.solids.data + origin.ne(view.local.origin)) @ body
+                    )
+                layer.match(visual)
+                radar_ne = layer.occupied() @ body.T + view.local.ne(origin.origin)
+                hazards = Hazards.fuse(hazards, radar_ne)
+                item["radar_columns"] = len(radar_ne)
             active = route
             if destination is not None and route is not None:
                 _, active = direct(exposure_origin, at.heading, destination)
@@ -324,6 +365,7 @@ class Engine:
                         heading=at.heading,
                         motion=motion,
                         polar=polar,
+                        hazards=hazards,
                     )
                     result = dict(status="unverified", method=tracks[name].method)
                     if path is not None:
@@ -455,6 +497,8 @@ class Engine:
                 raw=jpeg(thumb),
                 level=jpeg(leveled),
             )
+        if layer is not None:
+            state["radar_layer"] = layer.report()
         state["route_camera"] = {
             k: choice.select(
                 {n: c.get("plan", {}).get(k, 0) for n, c in state["cameras"].items()}

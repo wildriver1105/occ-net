@@ -135,6 +135,7 @@ def dashboard(
             except KeyboardInterrupt:
                 pass
             finally:
+                app.radar.close()
                 app.close()
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         raise typer.BadParameter(str(exc)) from exc

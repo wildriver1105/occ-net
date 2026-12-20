@@ -67,6 +67,9 @@
                 <option selected>50 m</option>
                 <option>100 m</option>
                 <option>150 m</option>
+                <option>500 m</option>
+                <option>1000 m</option>
+                <option>3000 m</option>
               </select></label
             >
           </div>
@@ -118,6 +121,46 @@
             <span role="alert" id="goalError"></span>
           </form>
           <div id="goalReadout" hidden></div>
+          <div class="radarBar">
+            <button type="button" id="radarToggle" aria-expanded="false" aria-controls="radarForm">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>
+                <path d="M12 12 20 4"/>
+              </svg>레이더 설정
+            </button>
+            <span id="radarState">Signal K 미연결</span>
+            <button type="button" id="radarStop" hidden>수신 종료</button>
+          </div>
+          <form id="radarForm" hidden>
+            <div class="radarInputs">
+              <label>Signal K 서버 IPv4<input required id="radarHost" autocomplete="off" /></label>
+              <label>포트<input required id="radarPort" type="number" min="1" max="65535" /></label>
+              <label class="radarCheck"><input id="radarTLS" type="checkbox" />TLS</label>
+              <button type="submit" id="radarDiscover">장치 조회</button>
+            </div>
+            <div class="radarInputs">
+              <label>레이더 장치<select disabled id="radarKey"><option>서버에서 조회하세요</option></select></label>
+              <button type="button" disabled id="radarStart" class="primary">수신 시작</button>
+            </div>
+            <small>선체 중앙 수면 기준 · 전방과 우현이 양수입니다. 방위는 선수 기준 시계 방향입니다.</small>
+            <div class="radarMount">
+              <label>전후 (m)<input id="radarForward" type="number" step="any" min="-100" max="100" required value="0" /></label>
+              <label>좌우 (m)<input id="radarRight" type="number" step="any" min="-50" max="50" required value="0" /></label>
+              <label>수면 위 (m)<input id="radarHeight" type="number" step="any" min="0" max="100" required value="0" /></label>
+              <label>방위 보정 (°)<input id="radarYaw" type="number" step="any" min="-180" max="180" required value="0" /></label>
+            </div>
+            <small>설치값은 수신 시작 시 적용됩니다. 센서 시각이 맞아야 위치를 보정할 수 있습니다. 레이더 제어 명령은 보내지 않습니다.</small>
+            <span id="radarError" role="alert"></span>
+          </form>
+          <div id="radarReadout" hidden>
+            <div class="radarKeys">
+              <label><input type="checkbox" checked id="radarEcho" /> 반사</label>
+              <label><input type="checkbox" checked id="radarDoppler" /> <b>접근</b> / <em>이탈</em></label>
+              <label><input type="checkbox" checked id="radarOccupied" /> 점유</label>
+            </div>
+            <div id="radarCounts"></div>
+            <div id="radarInfo"></div>
+          </div>
           <div class="plot">
             <canvas
               id="map"

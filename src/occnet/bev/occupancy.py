@@ -131,6 +131,19 @@ class Hazards:
         self.crests = cKDTree(crests) if len(crests) else None
         self.heights = heights
 
+    @classmethod
+    def fuse(cls, visual, radar_ne):
+        """Late fusion. Radar supports a column but provides no vertical extent."""
+        if not len(radar_ne):
+            return visual
+        result = cls([], [], []) if visual is None else cls([], [], visual.heights)
+        if visual is not None:
+            result.crests = visual.crests
+            if visual.solids is not None:
+                radar_ne = np.vstack((visual.solids.data, radar_ne))
+        result.solids = cKDTree(radar_ne)
+        return result
+
     def assess(self, path, beam, length):
         # Circumscribe the turning hull plus half a cell diagonal. Include
         # the approach before the first visible station and between samples.

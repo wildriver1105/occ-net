@@ -317,6 +317,20 @@ class WaterTrack:
                 hazards,
             )
         else:
+            if hazards is not None and hazards.solids is not None:
+                # Geometry-only profiles still need to seek an alternative.
+                ne = hazards.solids.data
+                uv = view.project(np.column_stack((ne, np.zeros(len(ne)))))
+                scale = np.array(
+                    [
+                        hidden.shape[1] / view.cam.width,
+                        hidden.shape[0] / view.cam.height,
+                    ]
+                )
+                mask = hidden.astype(np.uint8)
+                for pixel in uv[np.isfinite(uv).all(axis=1)]:
+                    cv2.circle(mask, tuple((pixel * scale).astype(int)), 2, 1, -1)
+                hidden = mask.astype(bool)
             path = water_path(view, ref, target, hidden, beam, length, self.previous)
             path, self.method = choose(
                 view,
@@ -335,6 +349,16 @@ class WaterTrack:
                 path = water_path(view, ref, target, hidden, beam, length)
                 if path is not None:
                     self.method = "replan"
+            if path is not None and hazards is not None:
+                start = path["ne"][0]
+                stations = np.linspace(
+                    ref, start, 1 + math.ceil(np.linalg.norm(start - ref) / 0.2)
+                )
+                if (
+                    hazards.assess(np.vstack((stations, path["ne"])), beam, length)
+                    is None
+                ):
+                    path, self.method = None, "occupied"
             if path is not None and heading is not None:
                 # Geometry-only mode has no timed manoeuvre. Join the bow to
                 # the first visible section without extending the route itself.

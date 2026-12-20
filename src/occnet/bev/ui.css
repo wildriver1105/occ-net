@@ -1290,3 +1290,72 @@ form > .bar:last-child {
 #rtOccupancy {
   white-space: pre-line;
 }
+.radarBar,
+.radarKeys,
+.radarInputs,
+.radarKeys label,
+.radarCheck {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.radarBar,
+#radarReadout,
+#radarForm {
+  padding: 9px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.radarBar button {
+  min-height: 34px;
+  padding: 5px 10px;
+}
+#radarStop {
+  margin-left: auto;
+}
+#radarForm {
+  background: #0b1821;
+}
+.radarInputs {
+  align-items: end;
+  margin-bottom: 10px;
+}
+.radarInputs label:not(.radarCheck) {
+  flex: 1 1 116px;
+}
+.radarInputs label:first-child {
+  flex-grow: 2;
+}
+.radarInputs .radarCheck {
+  min-height: 44px;
+}
+#radarForm input:not([type="checkbox"]),
+#radarForm select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+.radarMount {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+#radarError {
+  display: block;
+  color: #ff9d95;
+}
+.radarKeys {
+  gap: 16px;
+  color: var(--mint);
+}
+.radarKeys b { color: #ff8588; }
+.radarKeys em { color: #82baff; font-style: normal; }
+.radarKeys label:last-child { color: var(--amber); }
+#radarCounts { color: var(--ink); margin-top: 4px; }
+
+#radarState.ok { color: var(--mint); }
+#mouse { max-width: calc(100% - 32px); }

@@ -135,6 +135,116 @@ function metrics(p) {
     true,
   );
 }
+const radarForm = $("radarForm");
+$("radarToggle").onclick = () => {
+  radarForm.hidden = !radarForm.hidden;
+  $("radarToggle").setAttribute("aria-expanded", String(!radarForm.hidden));
+};
+function resetRadars() {
+  $("radarKey").replaceChildren(new Option("서버에서 조회하세요", ""));
+  $("radarKey").disabled = $("radarStart").disabled = true;
+}
+for (const id of ["radarHost", "radarPort", "radarTLS"])
+  $(id).oninput = resetRadars;
+
+async function radarRequest(action) {
+  const host = $("radarHost").value.trim(),
+    port = $("radarPort").valueAsNumber,
+    tls = $("radarTLS").checked;
+  const busy = ["radarDiscover", "radarStart", "radarStop"];
+  if (action !== "disconnect" && !radarForm.reportValidity()) return;
+  if (action === "discover") resetRadars();
+  $("radarError").textContent = "";
+  for (const id of busy) $(id).disabled = true;
+  try {
+    const response = await fetch("/radar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action, host, port, tls, key: $("radarKey").value,
+        mount: {
+          forward: $("radarForward").valueAsNumber,
+          right: $("radarRight").valueAsNumber,
+          height: $("radarHeight").valueAsNumber,
+          yaw: $("radarYaw").valueAsNumber,
+        },
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    if (action === "discover") {
+      if (host !== $("radarHost").value.trim() ||
+          port !== $("radarPort").valueAsNumber || tls !== $("radarTLS").checked) return;
+      if (!result.devices.length) throw Error("등록된 레이더가 없습니다.");
+      $("radarKey").replaceChildren(...result.devices.map((d) =>
+        new Option(d.name === d.id ? d.name : d.name + " · " + d.id, d.id)));
+      $("radarKey").disabled = false;
+    } else {
+      paused = false;
+      $("pause").textContent = "표시 일시정지";
+      if (action === "connect" && !radarForm.hidden) $("radarToggle").click();
+    }
+  } catch (err) {
+    if (radarForm.hidden) $("radarToggle").click();
+    $("radarError").textContent = err.message;
+  } finally {
+    for (const id of busy) $(id).disabled = false;
+    $("radarStart").disabled = $("radarKey").disabled;
+  }
+}
+radarForm.onsubmit = (event) => {
+  event.preventDefault();
+  radarRequest("discover");
+};
+$("radarStart").onclick = () => radarRequest("connect");
+$("radarStop").onclick = () => radarRequest("disconnect");
+function radarStatus(r) {
+  $("radarStop").hidden = $("radarReadout").hidden = !r;
+  $("radarState").textContent = r
+    ? [r.key, r.message, r.age_s == null ? "" : fmt(r.age_s) + "초 전"].filter(Boolean).join(" · ")
+    : "Signal K 미연결";
+  $("radarState").className = r?.status === "ok" ? "ok" : "";
+  if (!r) return;
+  const l = r.layer;
+  $("radarCounts").textContent = l
+    ? [`반사 ${l.echoes}`, r.doppler ? `접근 ${l.approaching} / 이탈 ${l.receding}` : "도플러 구분 없음",
+       `점유 ${l.occupied}칸`, `카메라 일치 ${l.matched}`].join(" · ")
+    : "";
+  $("radarInfo").textContent = [
+    r.range_m ? "수신 범위 " + r.range_m + " m" : "",
+    r.spokes ? "누적 " + r.spokes + "개 스포크" : "",
+    r.unstamped ? "수신 시각 대체 " + r.unstamped : "",
+    r.rejected ? "제외 " + r.rejected : "",
+    r.classified === false ? "강도 범례 부족 · 점유 보류" : "",
+    l?.skipped ? "자세 미동기화 " + l.skipped : "",
+    l ? (l.aligned ? "위치·자세 보정" : "상대 위치 미리보기 · 항로 미반영") :
+      r.status === "ok" ? "실선 입력과 동기화 대기" : "",
+  ].filter(Boolean).join(" · ");
+}
+function plotRadar(c, radius, xy) {
+  const layer = state.radar?.layer;
+  if (!layer) return;
+  c.save();
+  c.beginPath();
+  c.arc(0, 0, radius, 0, Math.PI * 2);
+  c.clip();
+  const echoes = $("radarEcho").checked, doppler = $("radarDoppler").checked,
+    occupied = $("radarOccupied").checked;
+  for (const [f, r, strength, sign, used] of layer.points) {
+    const [x,y] = xy([f / 10, r / 10]);
+    if (sign ? doppler : echoes) {
+      c.globalAlpha = sign ? 1 : 0.2 + 0.8 * strength / 255;
+      c.fillStyle = sign > 0 ? "#ff686e" : sign < 0 ? "#69aaff" : "#74e2b4";
+      const d = sign ? 5 : 3;
+      c.fillRect(x - d / 2, y - d / 2, d, d);
+    }
+    if (used && occupied) {
+      c.globalAlpha = 0.9;
+      circle(c, x, y, 5, "#ffcf88");
+    }
+  }
+  c.restore();
+}
 function chart() {
   const [c, w, h] = surface("map"),
     range = parseInt($("range").value),
@@ -180,8 +290,13 @@ function chart() {
       "#7294a7",
     );
   }
+  plotRadar(c, radius, xy);
   const p = state.pose;
   if (!p) {
+    if (state.radar?.layer) {
+      circle(c, 0, 0, 4, "#fff", true);
+      return;
+    }
     c.fillStyle = "#d3ebf8";
     c.textAlign = "center";
     c.fillText("유효한 선박 위치와 자세 대기 중", 0, -10);
@@ -915,6 +1030,7 @@ function packets() {
 }
 function render(s) {
   state = s;
+  radarStatus(s.radar);
   showModes();
   const p = s.pose,
     mode = s.mode;
@@ -1129,12 +1245,32 @@ $("level").onclick = () => {
   $("level").setAttribute("aria-pressed", leveled);
   camera();
 };
-for (let id of ["range", "plan", "fov", "marks", "area"])
+for (let id of ["range", "plan", "fov", "marks", "area", "radarEcho", "radarDoppler", "radarOccupied"])
   $(id).onchange = chart;
 $("map").onpointermove = (e) => {
   let f = (e.target.clientHeight / 2 - e.offsetY) / scale,
     r = (e.offsetX - e.target.clientWidth / 2) / scale;
-  $("mouse").textContent = state.pose
+  let closest, limit = 10;
+  for (const point of state.radar?.layer?.points ?? []) {
+    const [forward, right, , sign, used] = point;
+    if (!(sign ? $("radarDoppler").checked : $("radarEcho").checked) &&
+        !(used && $("radarOccupied").checked)) continue;
+    const distance = Math.hypot(forward / 10 - f, right / 10 - r) * scale;
+    if (distance < limit) { closest = point; limit = distance; }
+  }
+  if (closest) {
+    const [forward, right, , sign, used, raw] = closest;
+    const angle = (Math.atan2(right, forward) / rad + 360) % 360;
+    $("mouse").textContent = [
+      sign > 0 ? "접근" : sign < 0 ? "이탈" : "반사",
+      fmt(Math.hypot(forward, right) / 10) + " m",
+      "선수 기준 " + fmt(angle) + "°",
+      "원시값 " + raw,
+      used ? "점유" : "관측",
+    ].join(" · ");
+    return;
+  }
+  $("mouse").textContent = state.pose || state.radar?.layer
     ? (f >= 0 ? "전방 " : "후방 ") +
       fmt(Math.abs(f)) +
       "m  " +
