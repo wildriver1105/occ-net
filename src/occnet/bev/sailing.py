@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from .detour import peak, priority_map, straight_strip, strip_pixels
-from .maneuver import KNOT, bow_guide, unit, visible_band, sweep
+from .maneuver import KNOT, bow_guide, unit, visible_band, visible_start, sweep
 
 
 @dataclass(frozen=True)
@@ -289,6 +289,7 @@ def plan_sail(
     blocked = False
     best, cost = None, math.inf
     for i, (a, b) in enumerate(zip(starts, last)):
+        a = visible_start(uv[i], a, b, layer, scale)
         if not a or b <= a + 1 or events[i, :a].any():
             continue
         band = uv[i, :, a:b]

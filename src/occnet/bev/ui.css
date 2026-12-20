@@ -1359,3 +1359,53 @@ form > .bar:last-child {
 
 #radarState.ok { color: var(--mint); }
 #mouse { max-width: calc(100% - 32px); }
+
+.aisBar, .aisBar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.aisBar {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding: 9px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.aisBar label {
+  cursor: pointer;
+  color: #91dfff;
+  font-weight: 700;
+}
+.aisAlert { color: #ff9696; }
+.aisScroll {
+  max-height: 236px;
+  overflow: auto;
+}
+#aisDetails table {
+  border-collapse: collapse;
+  width: 100%;
+  font: 13px var(--mono);
+  white-space: nowrap;
+}
+#aisDetails th, #aisDetails td {
+  border-top: 1px solid var(--line);
+  padding: 10px 9px;
+  text-align: right;
+}
+#aisDetails thead th {
+  position: sticky;
+  top: 0;
+  background: #0d1c27;
+  color: var(--muted);
+}
+#aisDetails th:first-child {
+  text-align: left;
+  padding-left: 16px;
+}
+#aisDetails small, #aisNote {
+  display: block;
+  color: var(--muted);
+  font: 12px/1.5 system-ui, sans-serif;
+}
+#aisNote { padding: 8px 16px 13px; }

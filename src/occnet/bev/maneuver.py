@@ -214,6 +214,23 @@ def bow_guide(view, ref, ne, yaw, length, beam, hidden, path):
     )
 
 
+def visible_start(band, a, b, layer, scale):
+    """A high bow camera can see the bow before it sees both stern corners."""
+    if not a or b <= a + 1 or np.isfinite(band[:, a]).all():
+        return a
+    # Only allow initial near-field truncation. Never restart across a
+    # visibility gap or skip a visible obstruction before the first full hull.
+    visible = np.isfinite(band[:, a:b]).all(axis=2)
+    full = np.flatnonzero(visible.all(axis=0))
+    if not len(full) or not visible[7:, : full[0]].all():
+        return 0
+    first = a + full[0]
+    prefix = band[:, : first + 1].reshape(-1, 2)
+    pixels = prefix[np.isfinite(prefix).all(axis=1)]
+    hull = cv2.convexHull(np.floor(pixels * scale).astype(np.int32))
+    return 0 if peak(layer, hull) else first
+
+
 def sweep(uv, layer, priority, scale, stride):
     """Overlapping convex hulls include bow/stern swing between samples."""
     points = np.floor(uv[5:] * scale).astype(np.int32)
@@ -291,7 +308,8 @@ def plan(
     direct = COURSE_OFFSETS.index(0)
     clear_course = None
     for i in (direct, *range(direct), *range(direct + 1, len(last))):
-        a, b = starts[i], last[i]
+        b = last[i]
+        a = visible_start(uv[i], starts[i], b, layer, scale)
         if a == 0 or b <= a + 1:
             continue
         band = uv[i, :, a:b]

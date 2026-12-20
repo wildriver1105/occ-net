@@ -70,6 +70,8 @@
                 <option>500 m</option>
                 <option>1000 m</option>
                 <option>3000 m</option>
+                <option>10000 m</option>
+                <option>22500 m</option>
               </select></label
             >
           </div>
@@ -161,6 +163,10 @@
             <div id="radarCounts"></div>
             <div id="radarInfo"></div>
           </div>
+          <div class="aisBar">
+            <label><input id="showAIS" type="checkbox" checked /> AIS</label>
+            <span id="aisStatus">선박 신호 대기</span>
+          </div>
           <div class="plot">
             <canvas
               id="map"
@@ -176,6 +182,15 @@
               <b id="count"></b></label
             ><label><input id="area" type="checkbox" checked />밀집 후보</label
             ><label><input id="plan" type="checkbox" checked />계획선</label>
+          </div>
+          <div id="aisDetails" hidden>
+            <div class="aisScroll">
+              <table aria-label="AIS 상대선과 최근접 예측">
+                <thead><tr><th>상대선 · 매칭 후보</th><th>거리</th><th>속력 / 침로</th><th>CPA</th><th>TCPA</th><th>경과</th></tr></thead>
+                <tbody id="aisRows"></tbody>
+              </table>
+            </div>
+            <div id="aisNote"></div>
           </div>
         </section>
         <aside>

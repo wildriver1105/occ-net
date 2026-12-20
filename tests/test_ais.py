@@ -272,3 +272,105 @@ class AISTests(unittest.TestCase):
         self.assertEqual(
             self.route(None, encounter, False), (None, "ais_missing_motion")
         )
+
+    def test_full_length_vessel_long_approach_and_visible_prefix(self):
+        vessel = replace(self.v, length_m=11.0, beam_m=3.6, ais_clearance_m=30.0)
+        cfg = self.profile.settings("bow")
+        view = View(POSE, cfg.camera(640, 360), cfg)
+        goal = ecef(ORIGIN.latlon(np.array([1200.0, 0.0])))
+        traffic = Traffic(nav(report(200, 0, 180, 2), speed=2), 10, ORIGIN, vessel)
+        info = traffic.ships[0].info
+        self.assertAlmostEqual(info["tcpa_s"], 50, 2)
+        self.assertLess(info["cpa_m"], 0.01)
+        for polar in (None, TEST_POLAR):
+            track = WaterTrack()
+            mask = np.zeros((360, 640), bool)
+
+            def route(t):
+                return track.update(
+                    t,
+                    view,
+                    np.zeros(2),
+                    goal,
+                    mask,
+                    3.6,
+                    11,
+                    heading=0,
+                    motion=MotionInput(Scenario().limits, 2.0, 0, 6, 90, 0, 0, "test"),
+                    polar=polar,
+                    traffic=traffic,
+                )
+
+            path = route(10)
+            self.assertTrue(path["detour"])
+            nearest = path["maneuver"]["encounter"]
+            self.assertGreater(nearest["separation_m"], 30)
+            self.assertTrue(nearest["projected"])
+            mask[320:330] = True
+            self.assertIsNone(route(10.1))
+
+    def test_fleet_broad_phase_does_not_drop_crossing_target(self):
+        other = [report(5000, 20 * i, 0, 2, mmsi=220000000 + i) for i in range(100)]
+        tr = Traffic(nav(*other, report(5, 500, 270, 50)), 10, ORIGIN, self.v)
+        self.assertIsNone(
+            tr.assess(
+                np.array([[0.0, 0.0], [5.0, 0.0]]),
+                np.array([0.0, 10.0]),
+                np.array([5.0, 0.0]),
+            )
+        )
+
+    def test_engine_routes_share_the_received_target(self):
+        self.profile.vessel = replace(
+            self.v,
+            length_m=11,
+            beam_m=3.6,
+            ais_clearance_m=30,
+            maneuver=Scenario().limits,
+            polar=TEST_POLAR,
+        )
+        maps = np.zeros((360, 640, 4), np.uint8)
+        maps[:, :, 0] = 255
+        engine = Engine(
+            self.profile,
+            detector=SimpleNamespace(predict=lambda img: []),
+            scene=SimpleNamespace(predict=lambda img: maps.copy()),
+        )
+        engine.surfaces["bow"] = SimpleNamespace(
+            update=lambda *args, **kwargs: (
+                np.zeros((360, 640), bool),
+                [],
+                dict(visibility="ok", objects=[]),
+            )
+        )
+        sensors = nav(
+            report(n=200, sog=2),
+            speed=2,
+            *[
+                dict(
+                    type="wind",
+                    ref="True(water)",
+                    timestamp=9.8,
+                    speed_kn=6,
+                    angle_deg=90,
+                ),
+                dict(type="stw", timestamp=9.8, stw_kn=2 / KNOT),
+                dict(type="rot", timestamp=9.8, rot_degmin=0),
+                dict(type="current", timestamp=9.8, ref="True", drift_kn=0, set_deg=0),
+            ],
+        )
+        state = engine.process(
+            [Exposure("bow", 10, np.zeros((360, 640, 3), np.uint8))],
+            sensors,
+            10,
+            propulsion=("power", "sail"),
+            destination=ORIGIN.latlon(np.array([1200.0, 0.0])),
+        )
+        json.dumps(state, allow_nan=False)
+        power = state["cameras"]["bow"]["plan"]
+        for route in (power, power["sail"]):
+            self.assertTrue(route.get("detour"), route.get("method"))
+            self.assertEqual(
+                route["maneuver"]["encounter"]["mmsi"],
+                state["traffic"]["targets"][0]["mmsi"],
+            )

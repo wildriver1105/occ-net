@@ -465,6 +465,12 @@ class Engine:
                 if destination is not None and "power" not in propulsion:
                     mask = np.zeros(image.shape[:2], np.uint8)
                     plan = dict(status="unverified", method="disabled")
+                elif (
+                    destination is not None and active is not None and traffic_at.ships
+                ):
+                    # A destination reference without a scene has no timed sweep.
+                    mask = np.zeros(image.shape[:2], np.uint8)
+                    plan = dict(status="unverified", method="missing_scene")
                 else:
                     mask, plan = plan_mask(
                         view, active, ref, hidden, image=image, beam=vessel.beam_m

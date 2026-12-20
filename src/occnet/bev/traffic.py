@@ -124,6 +124,20 @@ class Traffic:
             )
             self.ships.append(Ship(key, ne, velocity, radius, info))
         self.ships.sort(key=lambda s: (not s.info["alert"], s.info["range_m"]))
+        if self.ships:
+            self.positions = np.array([s.ne for s in self.ships])
+            # Missing motion is excluded at the last location. Do not derive a CPA.
+            self.velocities = np.array(
+                [
+                    s.velocity if s.velocity is not None else (0.0, 0.0)
+                    for s in self.ships
+                ]
+            )
+            self.radii = np.array([s.radius for s in self.ships])
+            denom = np.einsum("ij,ij->i", self.velocities, self.velocities)
+            self.approach = -np.einsum(
+                "ij,ij->i", self.positions, self.velocities
+            ) / np.maximum(denom, 1e-12)
 
     def report(self, body):
         for ship in self.ships:
@@ -145,6 +159,7 @@ class Traffic:
         if not len(echoes):
             return
         tree = cKDTree(echoes[:, :2])
+        max_age = echoes[:, 6].max()
         matches = []
         owners = np.zeros(len(echoes), int)
         for s in self.ships:
@@ -153,9 +168,7 @@ class Traffic:
             fr = s.ne @ body
             velocity = s.velocity @ body
             gate = min(15.0, 4.0 + 0.02 * s.info["range_m"])
-            nearby = tree.query_ball_point(
-                fr, gate + math.hypot(*velocity) * echoes[:, 6].max()
-            )
+            nearby = tree.query_ball_point(fr, gate + math.hypot(*velocity) * max_age)
             if not nearby:
                 continue
             points = echoes[nearby]
@@ -232,33 +245,42 @@ class Traffic:
         if tail > 0:
             times = np.append(times, last + tail)
             ne = np.vstack([ne, ne[-1] + speed * tail])
-        nearest = None
-        margin = math.inf
-        for s in self.ships:
-            # Keep the last reported location as an exclusion even without COG/SOG.
-            delta = s.ne - ne
-            if s.velocity is not None:
-                delta += times[:, None] * s.velocity
-            step = np.diff(delta, axis=0)
-            fraction = np.clip(
-                -np.einsum("ij,ij->i", delta[:-1], step)
-                / np.maximum(1e-12, np.einsum("ij,ij->i", step, step)),
-                0,
-                1,
-            )
-            distances = np.linalg.norm(delta[:-1] + step * fraction[:, None], axis=1)
-            k = distances.argmin()
-            d = float(distances[k])
-            if d <= s.radius:
-                return None
-            if d - s.radius < margin:
-                margin = d - s.radius
-                sec = float(times[k] + fraction[k] * (times[k + 1] - times[k]))
-                nearest = dict(
-                    mmsi=s.mmsi,
-                    separation_m=d,
-                    time_s=sec,
-                    projected=bool(sec > last),
-                    motion=s.velocity is not None,
-                )
-        return max(0.0, 3.0 - margin), nearest
+        if not self.ships:
+            return 0.0, None
+        # Cull only when the entire target segment stays outside the disc
+        # containing this rollout, the clearance radius and the soft margin.
+        nearest = (
+            self.positions
+            + self.velocities * np.clip(self.approach, 0, times[-1])[:, None]
+        )
+        limit = np.linalg.norm(ne, axis=1).max() + self.radii + 3.0
+        ids = np.flatnonzero(np.linalg.norm(nearest, axis=1) <= limit)
+        if not len(ids):
+            return 0.0, None
+        delta = (
+            self.positions[ids, None, :]
+            - ne
+            + times[:, None] * self.velocities[ids, None, :]
+        )
+        step = np.diff(delta, axis=1)
+        fraction = np.clip(
+            -np.einsum("ijk,ijk->ij", delta[:, :-1], step)
+            / np.maximum(1e-12, np.einsum("ijk,ijk->ij", step, step)),
+            0,
+            1,
+        )
+        distances = np.linalg.norm(delta[:, :-1] + step * fraction[:, :, None], axis=2)
+        margins = distances - self.radii[ids, None]
+        i, k = np.unravel_index(margins.argmin(), margins.shape)
+        margin = float(margins[i, k])
+        if margin <= 0:
+            return None
+        s = self.ships[ids[i]]
+        sec = float(times[k] + fraction[i, k] * (times[k + 1] - times[k]))
+        return max(0.0, 3.0 - margin), dict(
+            mmsi=s.mmsi,
+            separation_m=float(distances[i, k]),
+            time_s=sec,
+            projected=bool(sec > last),
+            motion=s.velocity is not None,
+        )

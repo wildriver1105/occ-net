@@ -245,6 +245,76 @@ function plotRadar(c, radius, xy) {
   }
   c.restore();
 }
+function trafficStatus(traffic) {
+  const ships = traffic?.targets ?? [], alerts = ships.filter((s) => s.alert);
+  $("aisDetails").hidden = !ships.length;
+  const status = $("aisStatus");
+  status.className = alerts.length ? "aisAlert" : "";
+  status.textContent = ships.length
+    ? `${ships.length}척 · ${alerts.length ? "근접 주의 " + alerts.length + "척" : "예측 " + traffic.horizon_s + "초"}` +
+      (!traffic.own_motion ? " · 자선 대지속력·침로 확인" : "") +
+      (ships.some((s) => !s.velocity_fr) ? " · 상대선 이동 정보 부족" : "")
+    : "선박 신호 대기";
+  if (traffic?.expired) status.textContent += ` · 만료 ${traffic.expired}척`;
+  $("aisRows").replaceChildren(...ships.map((s) => {
+    const row = el("tr");
+    if (s.alert) row.className = "aisAlert";
+    const label = el("th"), sources = el("small");
+    sources.textContent = [
+      s.radar ? "레이더" : "", ...s.cameras,
+      !s.accurate ? "저정확도" : "", s.jump ? "위치 급변 제외" : "",
+    ].filter(Boolean).join(" · ") || "AIS 단독";
+    label.append((s.alert ? "주의 " : "") + s.mmsi, sources);
+    row.append(label);
+    const tcpa = s.tcpa_s;
+    for (const value of [
+      fmt(s.range_m) + " m",
+      fmt(s.sog_kn) + " kn / " + fmt(s.cog_deg) + "°",
+      s.cpa_m == null ? "—" : fmt(s.cpa_m) + " m",
+      tcpa == null ? "—" : tcpa < 0 ? "이탈" : fmt(tcpa, 0) + "초",
+      fmt(s.age_s) + "초",
+    ]) {
+      const cell = el("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    row.title = `이격 기준 ${fmt(s.clearance_m)} m` +
+      (s.radar ? ` · 레이더 위치차 ${fmt(s.radar_error_m)} m` : "");
+    return row;
+  }));
+  if (ships.length)
+    $("aisNote").textContent = `선은 60초간의 대지 이동 예상 · 현 속력과 침로 기준 최근접 거리(CPA)와 남은 시간(TCPA) · 주의 기준 ${traffic.horizon_s}초 이내 · 조타용 아님`;
+}
+function plotTraffic(c, radius, xy) {
+  if (!$("showAIS").checked) return;
+  c.save();
+  c.font = "bold 12px Menlo, monospace";
+  c.lineJoin = "round";
+  for (const s of [...(state.traffic?.targets ?? [])].reverse()) {
+    const [x,y] = xy(s.fr);
+    if (Math.hypot(x,y) > radius) continue;
+    const color = s.alert ? "#ff8588" : "#91dfff";
+    const [dx,dy] = xy(s.velocity_fr ?? [0,0]);
+    c.save();
+    c.translate(x,y);
+    if (dx || dy) {
+      c.rotate(Math.atan2(dy,dx) + Math.PI/2);
+      const end = -60 * Math.hypot(dx,dy);
+      path(c, [[0,0],[0,end]], color, 1.5);
+      path(c, [[0,-8],[-6,6],[0,3],[6,6],[0,-8]], color, 1, true);
+    } else circle(c,0,0,5,color,true);
+    if (s.alert) circle(c,0,0,11,color);
+    c.restore();
+    c.textAlign = x > radius - 88 ? "right" : "left";
+    const anchor = x + (c.textAlign === "right" ? -12 : 12);
+    c.strokeStyle = "#07151e";
+    c.lineWidth = 4;
+    c.strokeText(s.mmsi,anchor,y+4);
+    c.fillStyle = color;
+    c.fillText(s.mmsi,anchor,y+4);
+  }
+  c.restore();
+}
 function chart() {
   const [c, w, h] = surface("map"),
     range = parseInt($("range").value),
@@ -386,6 +456,7 @@ function chart() {
       circle(c, x, y, 3, amber, true);
       if (cell.sources.length > 1) circle(c, x, y, 6, "white");
     }
+  plotTraffic(c, radius, xy);
   const v = state.vessel,
     b = (v.beam_m * scale) / 2,
     l = (v.length_m * scale) / 2;
@@ -879,6 +950,9 @@ function camera() {
                     near_goal: "목적지 근접",
                     visibility: "시야 불량",
                     no_clearance: "통과 폭 미확보",
+                    missing_scene: "수면 분할 영상 필요",
+                    ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
+                    ais_missing_motion: "AIS 접근 · 선회 성능 입력 필요",
                     no_maneuver: "선회 가능 구간 미확보",
                     slow: "대수속력 부족",
                     turn_limit: "현재 선회율 한계 초과",
@@ -914,6 +988,7 @@ function camera() {
           missing_scene: "수면 분할 영상 필요",
           polar_angle: "폴라 풍각 밖",
           polar_wind: "폴라 풍속 밖",
+          ais_conflict: "AIS 이격 거리 부족 · 후보 보류",
           no_sail: "범주 공간 미확보",
           no_vmg: "전진 불가",
           slow: "저속 보류",
@@ -925,6 +1000,11 @@ function camera() {
       ? "기주 · " + $("planView").textContent + " / "
       : "";
     $("planView").textContent = power + "범주 · " + message;
+  }
+  for (const [modeName, route] of [["기주", plan], ["범주", plan?.sail]]) {
+    const meet = route?.maneuver?.encounter;
+    if (meet)
+      $("planView").textContent += ` · ${modeName} ${meet.mmsi} ${meet.motion ? "예상 이격" : "마지막 위치와 거리"} ${fmt(meet.separation_m)} m (${fmt(meet.time_s,0)}초 후${meet.projected ? ", 연장 추정" : ""})`;
   }
   advice(cam);
   const ok = cam?.status === "ok";
@@ -1031,6 +1111,7 @@ function packets() {
 function render(s) {
   state = s;
   radarStatus(s.radar);
+  trafficStatus(s.traffic);
   showModes();
   const p = s.pose,
     mode = s.mode;
@@ -1245,7 +1326,7 @@ $("level").onclick = () => {
   $("level").setAttribute("aria-pressed", leveled);
   camera();
 };
-for (let id of ["range", "plan", "fov", "marks", "area", "radarEcho", "radarDoppler", "radarOccupied"])
+for (let id of ["range", "showAIS", "plan", "fov", "marks", "area", "radarEcho", "radarDoppler", "radarOccupied"])
   $(id).onchange = chart;
 $("map").onpointermove = (e) => {
   let f = (e.target.clientHeight / 2 - e.offsetY) / scale,
@@ -1392,6 +1473,11 @@ function profile() {
   field("전장 (m)", v, "length_m");
   field("선폭 (m)", v, "beam_m");
   field("흘수 (m)", v, "draft_m");
+  line("AIS 상대선", "h3");
+  field("자선 MMSI (선택)", v, "own_mmsi", "text", true).pattern = "[0-9]{9}";
+  field("최소 이격 (m)", v, "ais_clearance_m");
+  field("예측 시간 (초)", v, "ais_horizon_s");
+  line("이격은 자선 중심과 상대선 AIS 안테나 간 거리입니다. 선박 크기와 해역에 맞게 조정하세요.");
   const turn = el("button");
   turn.type = "button";
   turn.textContent = v.maneuver ? "선회 설정 해제" : "선회 성능 입력";
