@@ -1379,6 +1379,7 @@ function oseanStatus(s) {
     bad_fix: "위치 시각 불일치·역전", gps_mismatch: "선내 GPS와 위치 불일치",
     no_route: "계산된 항로 없음", ready: "선내 위치·자세 대기", off_route: "계획선에서 이탈",
     ambiguous: "현재 구간 불명확", arrived: "마지막 지점 도착",
+    missed_waypoint: "경유지 통과 미확인 · 오씨안에서 재탐색",
     active: "구간 " + o.index + "/" + (o.total - 1) + (o.intermediate ? " · 중간점" : ""),
   };
   const active = o.status === "active";
@@ -1392,7 +1393,8 @@ function oseanStatus(s) {
     o.cog_deg != null ? "앱 COG " + fmt(o.cog_deg, 1) + "°" : "",
     o.cloud_xte_m != null ? (o.source === "app" ? "앱 이탈 " : "서버 이탈 ") + fmt(o.cloud_xte_m, 1) + " m" : "",
     o.cloud_remaining_m != null ? (o.source === "app" ? "앱 잔여 " : "서버 잔여 ") + fmt(o.cloud_remaining_m/1852, 2) + " NM" : "",
-    o.aligned_delta_m != null ? "수집 구간 최소 위치 차 " + fmt(o.aligned_delta_m, 1) + " m" : "",
+    o.source === "app" && o.gps_delta_m != null ? "앱·선내 GPS 차이 " + fmt(o.gps_delta_m, 1) + " m" :
+      o.aligned_delta_m != null ? "수집 구간 최소 위치 차 " + fmt(o.aligned_delta_m, 1) + " m" : "",
     o.xte_m != null ? "선내 GPS 이탈 " + fmt(o.xte_m, 1) + " m" : "",
     o.remaining_m != null ? "계획 잔여 " + fmt(o.remaining_m/1852, 2) + " NM" : "",
     active ? "하늘색 점선 · 오씨안 계획" : "",

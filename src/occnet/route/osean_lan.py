@@ -42,7 +42,7 @@ def parse_route(data):
     )
 
 
-def overlay(state):
+def overlay(state, *, sensor_only=False):
     """Only send ephemeral WGS84 observations from a matched live exposure."""
     info = state["osean"]
     reply = {
@@ -65,6 +65,10 @@ def overlay(state):
         if np.linalg.norm(ecef(info["latlon"]) - ecef([pose["lat"], pose["lon"]])) > 50:
             reply["status"] = "gps_mismatch"
             return reply
+    # Acknowledge matched navigation even before cameras are connected.
+    # Never send a sensor-only reference line as an observed water path.
+    if sensor_only:
+        return reply
     cameras = state["cameras"]
     good = {
         k
@@ -112,8 +116,9 @@ def overlay(state):
             pts = plan.get("candidate", [])
             if plan.get("status") == "water" and len(pts) >= 2:
                 path = LineString(pts).simplify(0.2)
-                if exclusion is not None and exclusion.intersects(
-                    LineString([(0, 0), *path.coords])
+                if exclusion is not None and any(
+                    exclusion.intersects(LineString([(0, 0), *points]))
+                    for points in (pts, path.coords)
                 ):
                     continue
                 if len(path.coords) <= 256:
@@ -171,6 +176,8 @@ class Underway:
                 self.version = version
                 self.follower = Follower(self.plan) if self.plan else None
                 self.reply = None
+            elif "route" in row and parse_route(row["route"]) != self.plan:
+                raise ValueError("route changed without a new version")
             if self.fix and np.linalg.norm(ecef(coords) - ecef(self.fix[1])) > 30:
                 self.reply = None
             self.fix = stamp, coords, motion
@@ -208,9 +215,9 @@ class Underway:
                 self.follower.cloud_progress(info)
             return info, self.follower
 
-    def observe(self, state):
+    def observe(self, state, *, sensor_only=False):
         info = state["osean"]
-        result = overlay(state)
+        result = overlay(state, sensor_only=sensor_only)
         with self.lock:
             if (
                 info["epoch"] == self.epoch

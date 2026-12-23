@@ -1,5 +1,11 @@
 """Phone updates, projected chart layers and protection against stale responses."""
 
+import hashlib
+import json
+import socket
+import ssl
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +82,22 @@ class UnderwayTests(unittest.TestCase):
         self.feed.observe(scene(self.info))
         self.assertFalse(self.feed.accept(self.update, 101)["paths"])
 
+    def test_same_version_must_not_silently_keep_a_different_route(self):
+        for route in [None, dict(ROW["route"], model="different")]:
+            with self.assertRaises(ValueError):
+                self.feed.accept(dict(self.update, route=route), 101)
+
+    def test_simplification_cannot_hide_a_net_intersection(self):
+        state = scene(self.info)
+        state["propulsion"] = ["power"]
+        # Hull buffer is 5.743 m. The displayed chord clears it but the
+        # original bend at 20 m cuts into it before simplification.
+        state["areas"] = [[[20, 5.8], [30, 10], [25, 20]]]
+        plan = state["cameras"]["bow"]["plan"]
+        self.assertTrue(overlay(state)["paths"])
+        plan["candidate"] = [[0, 0], [20, 0.15], [40, 0]]
+        self.assertFalse(overlay(state)["paths"])
+
     def test_phone_motion_is_display_only(self):
         self.feed.accept(dict(self.update, sog_kn=5.6, cog_deg=98), 101)
         info, _ = self.feed.snapshot(101)
@@ -129,3 +151,47 @@ class UnderwayTests(unittest.TestCase):
     def test_reject_public_binding(self):
         with self.assertRaises(ValueError), serve(self.feed, "8.8.8.8", None):
             self.fail("public listener")
+
+    def test_paired_tls_session(self):
+        feed = Underway("boat")
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            serve(feed, "127.0.0.1", folder, port=0) as (qr, pair),
+        ):
+            self.assertTrue(qr.is_file())
+            self.assertEqual(pair["boat"], hashlib.sha256(b"boat").hexdigest())
+            # Trust this temporary certificate by fingerprint, as OccLink does.
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with (
+                socket.create_connection(
+                    (pair["host"], pair["port"]), timeout=3
+                ) as raw,
+                ctx.wrap_socket(raw) as sock,
+                sock.makefile("rb") as stream,
+            ):
+                self.assertEqual(
+                    hashlib.sha256(sock.getpeercert(True)).hexdigest(), pair["pin"]
+                )
+
+                def send(row):
+                    sock.sendall(json.dumps(row).encode() + b"\n")
+
+                send({"token": pair["token"]})
+                send(dict(ROW, time=time.time()))
+                self.assertEqual(json.loads(stream.readline())["status"], "waiting")
+                info, follower = feed.snapshot(time.time())
+                self.assertIsNotNone(follower)
+                feed.observe(
+                    dict(scene(dict(info, status="active")), timestamp=time.time())
+                )
+                send(dict(self.update, time=time.time()))
+                self.assertTrue(json.loads(stream.readline())["paths"])
+                send(dict(self.update, version=2, route=None, time=time.time()))
+                self.assertFalse(json.loads(stream.readline())["paths"])
+                self.assertEqual(feed.snapshot(time.time())[0]["status"], "no_route")
+                send(dict(ROW, boat="other", time=time.time()))
+                self.assertEqual(stream.readline(), b"")
+                self.assertEqual(feed.snapshot(time.time())[0]["status"], "waiting")
+        self.assertFalse(qr.exists())

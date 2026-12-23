@@ -139,7 +139,9 @@ def gps(data):
 
 
 def model_key(result):
-    return "motor" if result.get("compare") else result["model"]
+    if result.get("compare"):
+        return "motor"
+    return "alt" if result.get("alt") else result["model"]
 
 
 @dataclass(frozen=True)
@@ -168,7 +170,9 @@ class Plan:
             None,
         )
         if chosen is None:
-            primary = [r for r in valid if not r.get("compare")] or valid
+            primary = [
+                r for r in valid if not r.get("compare") and not r.get("alt")
+            ] or valid
             chosen = min(
                 primary, key=lambda r: number(r["summary"].get("hours") or 1e9)
             )
@@ -532,6 +536,11 @@ class Follower:
         )
         if d[i - 1] > MAX_XTE_M:
             info["status"] = "off_route"
+            return None
+        # After a gap we may already be past the target, without ever having
+        # observed a valid passage. Neither reverse nor skip a leg on a guess.
+        if f[i - 1] >= 1 and d[i - 1] > 12:
+            info["status"] = "missed_waypoint"
             return None
         pts = self.xyz[i - 1 : i + 256]
         info["path"] = (origin.ne(pts) @ body).round(2).tolist()

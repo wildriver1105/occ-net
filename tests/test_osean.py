@@ -220,6 +220,31 @@ class OseanTests(unittest.TestCase):
         self.feed.refresh()
         self.assertNotIn("destination", self.drive(55))
 
+    def test_cloud_matches_app_alternative_selection(self):
+        # Both options can use the same weather model. The app keys the
+        # alternative by "alt" and excludes it from the default ranking.
+        alt = dict(model(hours=1, points=[pos(0), pos(80, 50)]), alt=True)
+        self.server.route.update(results=[alt, model()])
+        for pick, expected in [
+            (None, pos(100)),
+            ("wind", pos(100)),
+            ("alt", pos(80, 50)),
+        ]:
+            self.server.route.update(pick=pick)
+            self.feed.refresh()
+            self.assertEqual(self.drive()["destination"]["latlon"], expected)
+
+    def test_missed_waypoint_waits_for_replan_instead_of_reversing(self):
+        self.feed.refresh()
+        self.assertEqual(self.drive(83)["destination"]["latlon"], pos(100))
+        state = self.drive(119)
+        self.assertEqual(state["osean"]["status"], "missed_waypoint")
+        self.assertFalse(state["route"])
+        self.assertNotIn("destination", state)
+        self.server.route.update(results=[model(points=[pos(119), pos(200)])])
+        self.feed.refresh()
+        self.assertEqual(self.drive(119)["destination"]["latlon"], pos(200))
+
     def test_ordered_selection_and_no_stale_manual_goal(self):
         self.feed = Feed(Config("dev"), self.server)
         self.feed.refresh()
@@ -366,6 +391,12 @@ class OseanTests(unittest.TestCase):
             self.assertEqual(self.drive()["osean"]["index"], 1)
 
     def test_sensor_dashboard_with_axiom_monitor(self):
+        self.check_sensor_dashboard(phone=False)
+
+    def test_sensor_dashboard_with_underway_phone(self):
+        self.check_sensor_dashboard(phone=True)
+
+    def check_sensor_dashboard(self, phone):
         client, peer = socket.socketpair()
         with (
             tempfile.TemporaryDirectory() as folder,
@@ -377,6 +408,19 @@ class OseanTests(unittest.TestCase):
             monitor = Dashboard(self.profile, Path(folder))
             monitor.axiom = True
             monitor.osean_config = Config("dev", "route")
+            if phone:
+                monitor.osean_config = Config("dev", boat="boat")
+                monitor.underway = Underway("boat")
+                fix = dict(
+                    boat="boat",
+                    recording=True,
+                    lat=35,
+                    lon=129,
+                    time=time.time(),
+                    version=1,
+                )
+                route = dict(model="wind", points=[pos(0), pos(100)])
+                monitor.underway.accept(dict(fix, route=route), time.time())
             try:
                 monitor.control(dict(mode="sensor", host="192.168.1.2", port=11050))
                 peer.settimeout(3)
@@ -403,6 +447,20 @@ class OseanTests(unittest.TestCase):
                 log = next(Path(folder).glob("*/bev.jsonl")).read_text()
                 self.assertNotIn("test-credential", log)
                 self.assertNotIn("path", json.loads(log.splitlines()[-1])["osean"])
+                if phone:
+                    self.assertFalse(self.server.calls)
+                    self.assertEqual(state["osean"]["source"], "app")
+                    reply = monitor.underway.accept(fix, time.time())
+                    self.assertEqual(reply["status"], "active")
+                    self.assertFalse(reply["paths"] or reply["nets"])
+                    peer.shutdown(socket.SHUT_WR)
+                    monitor.worker.join(3)
+                    self.assertEqual(json.loads(monitor.snapshot())["status"], "error")
+                    self.assertEqual(
+                        monitor.underway.accept(fix, time.time())["status"], "waiting"
+                    )
+                    peer.settimeout(1)
+                    self.assertEqual(peer.recv(256), b"")
             finally:
                 monitor.close()
                 monitor.radar.close()

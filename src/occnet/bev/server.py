@@ -534,6 +534,8 @@ class Dashboard:
                             self.update(engine, frames, timeline, t, fp)
                 publish(session / "zero.json", encode(engine.finish()))
         except Exception as exc:
+            if self.underway is not None and self.mode in ("live", "sensor"):
+                self.underway.clear_guidance()
             self.set_state(dict(status="error", message=str(exc) or type(exc).__name__))
 
     def update(self, engine, frames, timeline, t, fp=None):
@@ -574,8 +576,8 @@ class Dashboard:
             observations=self.observations,
             radar=scan,
         )
-        if self.underway is not None and osean is not None and self.mode == "live":
-            self.underway.observe(state)
+        if self.underway is not None and osean is not None:
+            self.underway.observe(state, sensor_only=self.mode == "sensor")
         state.update(external)
         if scan:
             state.update(
