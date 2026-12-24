@@ -87,22 +87,33 @@ video.addEventListener('ended',()=>{
   if(clip>=0&&playing)seek(data.clips[clip].end);
 });
 const labels=[['대지 속력','kn'],['대지 침로','°'],['자북 선수방위','°'],['롤','°'],['피치','°'],['겉보기 풍속','kn'],['수심','m'],['위성','개']];
-let reviewRows;
+let reviewRows,soundings=[];
+function depthSettings(){
+  const value=id=>$(id).checkValidity()?$(id).valueAsNumber:NaN;
+  return {draft:value('draft'),ukc:value('ukc'),tide:value('tide')};
+}
 function showDecks(){
   document.querySelector('.decks').scrollIntoView({block:'nearest'});
 }
 function setupReview(){
   document.querySelector('.pill').textContent='사후 분석 · 제어 없음';
-  $('rangeNote').hidden=true;
+  $('rangeNote').hidden=!data.review.ship;
+  $('depthPanel').hidden=false;
+  $('boundary').onchange=draw;
+  for(const id of ['draft','ukc','tide'])$(id).oninput=()=>{
+    chartIndex=-2;draw();
+  };
   $('localReview').hidden=$('downloads').hidden=false;
   $('localReview').before(document.querySelector('.timeline'));
-  $('engine').replaceChildren(new Option('레이더 · AIS + 수면 경계','sensors'));
-  $('autoY').checked=false;
-  for(const id of ['autoY','coast','sample','review','match']){
+  $('engine').replaceChildren(new Option(data.review.ship?'선박 영상 검출 · 레이더 · AIS':'레이더 · AIS + 수면 경계','sensors'));
+  $('autoY').checked=!!data.review.automatic;
+  $('autoY').closest('label').hidden=!data.review.automatic;
+  $('autoLabel').textContent='수평선 높이·기울기 자동 추정';
+  if(!data.review.ship)for(const id of ['coast','sample','review','match']){
     const el=$(id);
     (el.closest('label')||el).hidden=true;
   }
-  $('sourceInfo').textContent='오씨안 해안선 · 관측 해도 '+data.chartTimes.length+'세트 · 영상 검출은 비교 전용';
+  $('sourceInfo').textContent='오씨안 해안선 · 관측 해도 '+data.chartTimes.length+'세트 · '+(data.review.ship?'선박 Resonance 검출 결합':'선박 검출 미연결')+' · FarmNet 비교 전용';
   $('farm').onchange=draw;
   $('compare').onchange=async()=>{
     const file=$('compare').files[0];
@@ -134,7 +145,7 @@ function setupReview(){
   $('radarEvent').title='기본 시험선과 선폭으로 사전 계산한 장면';
   $('largestGap').disabled=!overlap;
   $('largestGap').onclick=()=>{focusPoint(overlap);showDecks()};
-  for(const [file,label] of [['DJI-sync','영상 시각 보정'],['frame-time','전체 프레임 시각'],['sensor-pts','센서 표본'],['BEV-check','선박 자세 대조'],['FarmNet','부표 후보']]){
+  for(const [file,label] of [['DJI-sync','영상 시각 보정'],['frame-time','전체 프레임 시각'],['sensor-pts','센서 표본'],['BEV-check','선박 자세 대조'],['FarmNet','부표 후보'],['depth-check','기본 수심 재계산']]){
     if(!data.review.downloads.includes(file))continue;
     const a=document.createElement('a');a.href='/'+file+'.csv';a.download=file+'.csv';
     a.textContent=label+' CSV ↓';$('csvLinks').append(a);
@@ -153,7 +164,7 @@ function drawReview(pos,vals,sync){
   $('syncInfo').textContent='시계 보정 '+num(c.start-(c.metadataStart??c.start))+' s · GPS 경과 '+gpsAge+' s · 진북 선수 '+trueAngle;
   if(!entry||elapsed-entry[0]>.52||video.seeking||video.readyState<2||Math.abs(video.currentTime-elapsed)>.45)return;
   const [pts,dots]=entry;
-  $('sampleInfo').textContent='표본 '+(i*30).toLocaleString()+' · PTS '+num(pts,3)+' s · 부표 후보 '+dots.length+'개';
+  $('sampleInfo').textContent='표본 '+(i*30).toLocaleString()+' · PTS '+num(pts,3)+' s · 부표 후보 '+dots.length+'개'+(entry[5]?' · 선박 원판정 '+entry[5]:'');
   if(!$('farm').checked)return;
   pen.save();
   for(const [x,y] of dots){
@@ -345,14 +356,16 @@ function updateOwn(ship,vals){
 }
 // Render the stored depth soundings without a remote font/glyph service.
 function depthIcon(value){
-  const id='depth-'+value;
+  const {draft,ukc,tide}=depthSettings();
+  const shallow=data.review&&Number(value)+tide<draft+ukc-1e-8;
+  const id='depth-'+(shallow?'low-':'')+value;
   if(!map.hasImage(id)){
     const canvas=document.createElement('canvas');
     canvas.width=90;canvas.height=32;
     const g=canvas.getContext('2d');
     g.font='600 22px sans-serif';g.textAlign='center';g.textBaseline='middle';
     g.lineWidth=5;g.strokeStyle='#f2fafc';g.strokeText(value,45,16);
-    g.fillStyle='#164563';g.fillText(value,45,16);
+    g.fillStyle=shallow?'#bb2035':'#164563';g.fillText(value,45,16);
     map.addImage(id,g.getImageData(0,0,90,32),{pixelRatio:2});
   }
   return id;
@@ -545,7 +558,14 @@ async function init(){
   const ordered=[...points].sort((a,b)=>b.error-a.error);
   peak=ordered.find(p=>data.tracks[1]?.points.includes(p))||ordered[0];overlap=ordered.find(p=>which(p.time)>=0);
   setup();
-  if(data.review){reviewRows=await get('/samples.json');setupReview()}
+  if(data.review){
+    reviewRows=await get('/samples.json');
+    soundings=await Promise.all(data.chartTimes.map(async(t,i)=>{
+      try{return [t,(await get('/chart/'+i+'.json')).depth||[]]}
+      catch{return [t,[]]}
+    }));
+    setupReview();
+  }
   setupExperiment();
   if(data.portable&&!data.review)$('engine').querySelector('[value=live]').disabled=true;
   if(!data.portable&&location.port==='8791'){

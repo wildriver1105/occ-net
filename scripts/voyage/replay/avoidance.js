@@ -8,7 +8,10 @@ const Avoidance=(()=>{
   const smooth=t=>clamp(t)**2*(3-2*clamp(t));
   function contact(u,v,heading,cal,y0){
     const f=480/Math.tan(cal.fov*rad/2);
-    const pitch=Math.atan((y0-270)/f),a=(heading+cal.yaw)*rad;
+    const roll=(cal.roll||0)*rad,c=Math.cos(roll),s=Math.sin(roll);
+    const x0=u-480,y=v-270;
+    u=480+x0*c+y*s;v=270+y*c-x0*s;
+    const pitch=Math.atan((y0-270)*c/f),a=(heading+cal.yaw)*rad;
     const h=(v-270)/f;
     const d=h*Math.cos(pitch)-Math.sin(pitch);
     if(d<=0)return null;
@@ -19,13 +22,15 @@ const Avoidance=(()=>{
   function measure(box,heading,cal,y0){
     const [kind,,left,top,right,bottom]=box;
     if(kind>2||!Number.isFinite(heading)||!Number.isFinite(y0)||
-       bottom-y0<12||bottom>=538||left<=1||right>=959||right<=left||bottom<=top)return null;
+       bottom-fusion.horizonY((left+right)/2,y0,cal.roll)<12||bottom>=538||left<=1||right>=959||right<=left||bottom<=top)return null;
     const u=(left+right)/2;
     const center=contact(u,bottom,heading,cal,y0);
     const a=contact(u,bottom+4,heading,cal,y0),b=contact(u,bottom-4,heading,cal,y0);
     if(!center||!a||!b||norm(center)>120||norm(a)<3||norm(b)>150)return null;
     const edge=contact(right+2,bottom-4,heading,cal,y0);
-    const radius=Math.max(kind===2?1:.35,Math.hypot(edge[0]-b[0],edge[1]-b[1]));
+    const other=contact(left-2,bottom-4,heading,cal,y0);
+    if(!edge||!other)return null;
+    const radius=Math.max(kind===2?1:.35,...[edge,other].map(p=>Math.hypot(p[0]-b[0],p[1]-b[1])));
     return {box,center,a,b,radius,distance:norm(center),near:norm(a),far:norm(b)};
   }
   // Distance to the capsule axis. Both the near and far contact limits matter.
@@ -95,7 +100,7 @@ const Avoidance=(()=>{
     const {beam=3.6,extra=1.5,priorSide=0,visible=()=>true,unknownConflict=false}=options;
     const pad=beam/2+extra;
     const objects=boxes.map(b=>measure(b,heading,cal,y0)).filter(Boolean);
-    const all=fusion.combine(objects,options.sensors);
+    const all=fusion.combine(objects,options.sensors).concat(options.depth?.hazards||[]);
     const speed=options.sensors?.speed;
     const out={objects,all,pad,hits:new Set(),choice:null,reason:''};
     if(!path||!Number.isFinite(heading)){out.reason='계획선 대기';return out}
@@ -103,6 +108,9 @@ const Avoidance=(()=>{
     const base=shift(track,0);
     const blocked=swept(base,all,pad,false,speed);
     out.hits=blocked.hits;
+    out.limit=base.length;
+    out.depth=options.depth?.assess(base,pad);
+    if(out.depth&&!out.depth.covered){out.reason='수심 미확인';return out}
     if(blocked.hits.size&&options.sensors&&!(speed>.25)){out.reason='자선 속도 미확인';return out}
     if(unknownConflict){out.reason='경로상 거리 미정';return out}
     if(!blocked.hits.size){out.reason='추정 범위 내 간섭 미검출';return out}
@@ -116,11 +124,13 @@ const Avoidance=(()=>{
         const pts=shift(track,s=>side*width*smooth((s-blocked.start+before)/before)*smooth((finish-s)/after));
         const test=swept(pts,all,pad,true,speed);
         if(!test)continue;
+        const depth=options.depth?.assess(pts,pad);
+        if(depth&&!depth.ok)continue;
         const local=pts.slice(0,track.findIndex(p=>p.s>=finish)+1);
         if(local.length<2||!curvatureOK(local)||!visible(local,pad))continue;
         const score=width+(priorSide&&priorSide!==side?2:0)-Math.min(1,test.margin*.55);
         if(score<best){
-          best=score;out.choice={local,side,width,finish,margin:test.margin};
+          best=score;out.choice={local,depth,side,width,finish,margin:test.margin};
         }
       }
     }

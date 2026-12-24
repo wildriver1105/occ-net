@@ -138,12 +138,49 @@ const Fusion=(()=>{
       return {water,sight,strip,opening};
     };
   }
-  function visibleEnd(local,pixels,y0,chart){
+  function horizonY(x,y0,roll=0){
+    return y0+(x-480)*Math.tan(roll*rad);
+  }
+  // Sparse chart soundings only. Check the whole beam and both allowances.
+  // A shallow point anywhere inside the search radius vetoes a segment.
+  function depthField(snapshots,t,ship,{draft,ukc,tide}){
+    const snap=recent(snapshots,t,1200),radius=110;
+    const valid=ship&&snap&&[draft,ukc,tide,ship[1],ship[2]].every(Number.isFinite)&&draft>0&&ukc>=0;
+    const required=draft+ukc-tide,points=[],hazards=[];
+    if(valid){
+      const mx=111195*Math.cos(ship[1]*rad);
+      for(const {lon,lat,depthM} of snap[1]){
+        if(!Number.isFinite(depthM)||!Number.isFinite(lon)||!Number.isFinite(lat))continue;
+        const center=[(lon-ship[2])*mx,(lat-ship[1])*111195];
+        if(len(center)>360)continue;
+        points.push([...center,depthM]);
+        if(depthM<required-1e-8)hazards.push({center,a:center,b:center,radius,source:'DEPTH'});
+      }
+    }
+    function assess(local,pad){
+      let min=Infinity,covered=local.length>=2&&points.length>0;
+      for(let i=1;i<local.length;i++){
+        const [x,y]=local[i-1],[u,v]=local[i];
+        const reach=pad+Math.hypot(u-x,v-y)/2;
+        let near=Infinity;
+        for(const [a,b,d] of points){
+          const range=Math.hypot(a-(x+u)/2,b-(y+v)/2);
+          near=Math.min(near,range);
+          if(range<=radius+reach)min=Math.min(min,d);
+        }
+        if(near+reach>radius)covered=false;
+      }
+      const shallow=min<required-1e-8;
+      return {covered,shallow,ok:covered&&!shallow,required,min:Number.isFinite(min)?min:null};
+    }
+    return {assess,hazards};
+  }
+  function visibleEnd(local,pixels,y0,chart,roll=0){
     let end=0;
     for(let i=1;i<local.length;i++){
       const p=pixels[i];
       if(!p)continue;
-      if(p[1]<y0+10||p[0]<0||p[0]>=960||chart&&!chart.sight(local[i]))break;
+      if(p[1]<horizonY(p[0],y0,roll)+10||p[0]<0||p[0]>=960||chart&&!chart.sight(local[i]))break;
       end=i+1;
     }
     return end;
@@ -180,6 +217,6 @@ const Fusion=(()=>{
     }
     return {matched:seen.size-failed.size,mismatch:failed.size,missing:source.size-seen.size,extra:extra.size,fields:[...fields]};
   }
-  return {sample,combine,advance,recent,leg,shore,visibleEnd,compareReport};
+  return {sample,combine,advance,recent,leg,shore,visibleEnd,horizonY,depthField,compareReport};
 })();
 if(typeof module!=='undefined')module.exports=Fusion;

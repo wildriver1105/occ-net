@@ -75,3 +75,73 @@ class LocalReviewTest(unittest.TestCase):
             clip["start"] = 99.9
             with self.assertRaises(ValueError):
                 samples(folder, {"clips": [clip]})
+
+    def test_horizon_fit_and_limited_hold(self):
+        from scripts.voyage.replay.horizon import Filter, estimate
+
+        frame = np.zeros((270, 480, 3), np.uint8)
+        self.assertIsNone(estimate(frame))
+        y, x = np.indices((270, 480))
+        frame[y >= 150 + (x - 240) * 0.05] = 160
+        boundary, angle, _ = estimate(frame)
+        self.assertAlmostEqual(boundary, 300, delta=3)
+        self.assertAlmostEqual(angle, 2.86, delta=0.5)
+        f = Filter()
+        self.assertEqual(f.step(0, (300, 2, 0.8))[-1], "fit")
+        self.assertIsNone(f.step(0.5, (355, 3, 0.9)))
+        self.assertEqual(f.step(1, (354, 3, 0.9))[0], 354)
+        self.assertEqual(f.step(1.5, None)[-1], "held")
+        self.assertIsNone(f.step(2.2, None))
+
+    def test_import_ship_frames(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.voyage.replay.review import attach
+        import json
+
+        s = dict(clips=[dict(name="clip", start=100)], inputs={"clip": "test"})
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "data"
+            folder.mkdir()
+            (folder / "session.json").write_text(json.dumps(s))
+            (folder / "horizon-0.json").write_text(
+                json.dumps(dict(name="clip", frames=[[0, [320, 1, 0.7, "fit"]]]))
+            )
+            b = [2, 0.85, 33, 150, 50, 170]
+            video = folder / "vision-0.json"
+            video.write_text(
+                json.dumps(dict(name="clip", start=100, frames=[[0, [b], 14]]))
+            )
+            rows = [[[0, [], 0]]]
+            self.assertTrue(attach(rows, s, folder, Path(root)))
+            self.assertEqual(rows[0][0][3][0], 320)
+            self.assertEqual(rows[0][0][4], [b])
+            with self.assertRaises(ValueError):
+                attach([[[0.2, [], 0]]], s, folder, Path(root))
+            video.write_text(
+                json.dumps(dict(name="clip", start=100, frames=[[0.5, [b], 14]]))
+            )
+            with self.assertRaises(ValueError):
+                attach([[[0, [], 0]]], s, folder, Path(root))
+
+    def test_csv_boxes_grouped_by_original_frame(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.voyage.replay.review import attach
+
+        s = dict(clips=[dict(start=100, name="clip")])
+        with TemporaryDirectory() as root:
+            f = Path(root) / "Fusion.csv"
+            h = [""] * 37
+            h[14:20] = ["모델후보", "신뢰도", "왼쪽px", "위px", "오른쪽px", "아래px"]
+            r = [""] * 37
+            r[:4] = ["1", "0", "0", "1970-01-01T00:01:40+00:00"]
+            r[14:20] = ["buoy", "0.8", "20", "10", "50", "30"]
+            r[25] = "좌현 후보"
+            f.write_text(",".join(h) + "\n" + ",".join(r) + "\n" + ",".join(r) + "\n")
+            rows = [[[0, [], 0]]]
+            attach(rows, s, Path(root), f)
+            self.assertEqual(len(rows[0][0][4]), 2)
+            self.assertEqual(rows[0][0][5], "좌현 후보")
+            with self.assertRaises(ValueError):
+                attach([[[0, [], 0], [0.5, [], 0]]], s, Path(root), f)

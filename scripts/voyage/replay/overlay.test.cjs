@@ -128,3 +128,46 @@ test('sensor comparison groups detections by frame and reports missing samples',
   assert.deepEqual(evaluate('25'),{matched:1,mismatch:0,missing:1,extra:0,fields:[]});
   assert.deepEqual(evaluate('24'),{matched:0,mismatch:1,missing:1,extra:0,fields:['방위']});
 });
+
+test('rolled horizon and inverse projection agree across the frame',()=>{
+  const {calibrationAt}=require('./overlay.js');
+  for(const roll of [-5,4]){
+    const c=calibrationAt(cal,[310,roll,.7,'fit']);
+    const e=evaluateFrame(ship,[0,0,0,0,...Array(8),0],north,c,[]);
+    assert.equal(e.y0,310);
+    for(const p of [[-12,30],[11,32]]){
+      const [[x,y]]=projectPath({local:[p]},0,c,310);
+      const [u,v]=avoidance.contact(x,y,0,c,310);
+      assert.ok(Math.hypot(u-p[0],v-p[1])<1e-8);
+    }
+  }
+  const missing=calibrationAt(cal,null);
+  const e=evaluateFrame(ship,[0,0,0,0,...Array(8),0],north,missing,[[3,.9,0,100,960,300]]);
+  assert.equal(e.auto,false);
+  assert.equal(inspectCorridor(e,[],missing).reason,'수평선·방위 미확인');
+});
+
+const depthAt=(x,d,tide=0,time=10)=>fusion.depthField([[10,
+  [[0,0,8],[0,150,8],[x,88,d]].map(([a,b,depthM])=>({lon:a/111195,lat:b/111195,depthM}))
+]],time,ship,{draft:2.1,ukc:.5,tide});
+test('shallow sounding changes the route and the selected strip is checked again',()=>{
+  const run=(...args)=>inspectCorridor({...example,hits:[]},[],cal,{depth:depthAt(...args)});
+  const r=run(106,2.5);
+  assert.ok(r.depth.shallow);
+  assert.equal(r.hazards,0);
+  assert.equal(r.choice.side,-1);
+  assert.equal(r.choice.depth.min,8);
+  assert.equal(run(-106,2.5).choice.side,1);
+  assert.equal(run(106,2.5,.1).hits.size,0);
+  assert.equal(run(106,2.6).hits.size,0);
+  assert.equal(run(106,2.6,-.1).hits.size,1);
+  assert.match(run(0,-.2).reason,/수심 부족/);
+});
+test('missing, stale, future or incomplete soundings suppress a detour',()=>{
+  for(const depth of [depthAt(0,6,0,9),depthAt(0,6,0,1211),depthAt(0,6,NaN),
+    fusion.depthField([[10,[{lat:0,lon:0,depthM:10}]]],10,ship,{draft:2.1,ukc:.5,tide:0})]){
+    const o=inspectCorridor(example,[obstacle],cal,{depth});
+    assert.equal(o.choice,null);
+    assert.equal(o.reason,'수심 미확인');
+  }
+});
