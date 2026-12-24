@@ -1,0 +1,120 @@
+'use strict';
+// Monocular replay only. Coordinates are metres east and north from the camera.
+// Unseen water is unknown. Contact envelopes are static in each frame.
+const Avoidance=(()=>{
+  const rad=Math.PI/180;
+  const norm=([x,y])=>Math.hypot(x,y);
+  const clamp=t=>Math.max(0,Math.min(1,t));
+  const smooth=t=>clamp(t)**2*(3-2*clamp(t));
+  function contact(u,v,heading,cal,y0){
+    const f=480/Math.tan(cal.fov*rad/2);
+    const pitch=Math.atan((y0-270)/f),a=(heading+cal.yaw)*rad;
+    const h=(v-270)/f;
+    const d=h*Math.cos(pitch)-Math.sin(pitch);
+    if(d<=0)return null;
+    const depth=cal.height/d;
+    const z=depth*(Math.cos(pitch)+h*Math.sin(pitch)),x=(u-480)/f*depth;
+    return [z*Math.sin(a)+x*Math.cos(a),z*Math.cos(a)-x*Math.sin(a)];
+  }
+  function measure(box,heading,cal,y0){
+    const [kind,,left,top,right,bottom]=box;
+    if(kind>2||!Number.isFinite(heading)||!Number.isFinite(y0)||
+       bottom-y0<12||bottom>=538||left<=1||right>=959||right<=left||bottom<=top)return null;
+    const u=(left+right)/2;
+    const center=contact(u,bottom,heading,cal,y0);
+    const a=contact(u,bottom+4,heading,cal,y0),b=contact(u,bottom-4,heading,cal,y0);
+    if(!center||!a||!b||norm(center)>120||norm(a)<3||norm(b)>150)return null;
+    const edge=contact(right+2,bottom-4,heading,cal,y0);
+    const radius=Math.max(kind===2?1:.35,Math.hypot(edge[0]-b[0],edge[1]-b[1]));
+    return {box,center,a,b,radius,distance:norm(center),near:norm(a),far:norm(b)};
+  }
+  // Distance to the capsule axis. Both the near and far contact limits matter.
+  function axisDistance(p,obj){
+    const dx=obj.b[0]-obj.a[0],dy=obj.b[1]-obj.a[1];
+    const x=p[0]-obj.a[0],y=p[1]-obj.a[1];
+    const u=clamp((x*dx+y*dy)/(dx*dx+dy*dy||1));
+    return Math.hypot(x-u*dx,y-u*dy);
+  }
+  function stations(points){
+    let s=0;
+    return points.map(([x,y],i)=>{
+      const a=points[Math.max(0,i-1)],b=points[Math.min(points.length-1,i+1)];
+      const dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy)||1;
+      if(i)s+=Math.hypot(x-a[0],y-a[1]);
+      return {s,x,y,nx:dy/l,ny:-dx/l};
+    });
+  }
+  function shift(stations,amount){
+    return stations.map(({s,x,y,nx,ny})=>{
+      const v=typeof amount==='function'?amount(s):amount;
+      return [x+v*nx,y+v*ny];
+    });
+  }
+  // Cover the entire segment by adding half its length at the midpoint.
+  function swept(points,objects,pad,quick=false){
+    const hits=new Set();
+    let start=Infinity,end=0,margin=Infinity,s=0;
+    for(let i=0;i<points.length;i++){
+      const p=points[i],q=points[i+1]||p;
+      const step=Math.hypot(q[0]-p[0],q[1]-p[1]);
+      const mid=[(p[0]+q[0])/2,(p[1]+q[1])/2];
+      for(const obj of objects){
+        const gap=axisDistance(mid,obj)-obj.radius-pad-step/2;
+        margin=Math.min(margin,gap);
+        if(gap<=0){
+          if(quick)return null;
+          hits.add(obj);start=Math.min(start,s);end=Math.max(end,s+step);
+        }
+      }
+      s+=step;
+    }
+    return {hits,start,end,margin};
+  }
+  function curvatureOK(points){
+    let previous=null;
+    for(let i=1;i<points.length;i++){
+      const a=points[i-1],b=points[i];
+      const dx=b[0]-a[0],dy=b[1]-a[1],d=Math.hypot(dx,dy);
+      if(d<.1)return false;
+      const angle=Math.atan2(dx,dy);
+      if(previous!==null&&Math.cos(angle-previous)<Math.cos(Math.min(.6,d/12)))return false;
+      previous=angle;
+    }
+    return true;
+  }
+  function calculate(path,heading,cal,y0,boxes,options={}){
+    const {beam=3.6,extra=1.5,priorSide=0,visible=()=>true,unknownConflict=false}=options;
+    const pad=beam/2+extra;
+    const objects=boxes.map(b=>measure(b,heading,cal,y0)).filter(Boolean);
+    const out={objects,pad,hits:new Set(),choice:null,reason:''};
+    if(!path||!Number.isFinite(heading)){out.reason='계획선 대기';return out}
+    const track=stations(path.local).filter(p=>p.s<=180);
+    const base=shift(track,0);
+    const blocked=swept(base,objects,pad);
+    out.hits=blocked.hits;
+    if(unknownConflict){out.reason='경로상 거리 미정';return out}
+    if(!blocked.hits.size){out.reason='추정 범위 내 간섭 미검출';return out}
+    if(blocked.start<9||track.at(-1).s-blocked.end<10){out.reason='우회·복귀 공간 부족';return out}
+    let best=Infinity;
+    const before=Math.min(52,blocked.start),after=Math.min(52,track.at(-1).s-blocked.end);
+    for(let width=2;width<=24;width+=1){
+      if(width>best+2||1.5*width/Math.min(before,after)>.68)break;
+      for(const side of [-1,1]){
+        const finish=Math.min(track.at(-1).s,blocked.end+after);
+        const pts=shift(track,s=>side*width*smooth((s-blocked.start+before)/before)*smooth((finish-s)/after));
+        const test=swept(pts,objects,pad,true);
+        if(!test)continue;
+        const local=pts.slice(0,track.findIndex(p=>p.s>=finish)+1);
+        if(local.length<2||!curvatureOK(local)||!visible(local,pad))continue;
+        const score=width+(priorSide&&priorSide!==side?2:0)-Math.min(1,test.margin*.55);
+        if(score<best){
+          best=score;out.choice={local,side,width,finish,margin:test.margin};
+        }
+      }
+    }
+    if(!out.choice)out.reason='폭·시야·곡률 조건 미충족';
+    return out;
+  }
+  return {measure,calculate,stations,shift,contact,swept};
+})();
+if(typeof module!=='undefined')module.exports=Avoidance;

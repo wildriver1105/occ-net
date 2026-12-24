@@ -1685,6 +1685,11 @@ function setupVoyageControls() {
   const dialog = $("voyageConfirm"), accept = $("voyageAccept");
   controls.hidden = false;
   if (local) {
+    const replay = $("voyageReplay");
+    if (replay?.hasAttribute("data-installed")) {
+      replay.hidden = false;
+      replay.onclick = () => window.open("http://127.0.0.1:8791/", "_blank", "noopener");
+    }
     // The loopback-only sensor server has a self-only CSP and no archive API.
     // Open the same BEV page on the ship's HTTPS host for explicit confirmation.
     status.textContent = "관측 기록 · 새 창에서 확인";

@@ -24,6 +24,10 @@ for name in sys.argv[1:]:
                 content = content.replace(
                     b'id="voyageControls"', b'id="voyageControls" data-voyage-lan', 1
                 )
+                if (root / "replay-ui/serve.py").is_file():
+                    content = content.replace(
+                        b'id="voyageReplay"', b'id="voyageReplay" data-installed', 1
+                    )
             staged = target.with_suffix(".stage")
             staged.write_bytes(content)
             staged.replace(target)
