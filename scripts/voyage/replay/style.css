@@ -26,3 +26,14 @@ main{padding:16px 0}.decks{display:grid;grid-template-columns:1.22fr 1fr;gap:14p
 .reviewTools button{padding:5px 10px;min-height:32px;font-size:13px}
 .reviewTools label{color:#ffdf78}
 #downloads p{font-size:14px;max-width:94ch}
+
+#mapTools{padding:6px 10px;border-top:1px solid var(--line);flex-wrap:wrap;gap:4px 9px}
+#mapTools .row{gap:0}
+#mapTools button{font-size:12px;min-height:30px;padding:5px 9px}
+#savedMap{border-radius:7px 0 0 7px}
+#seaMap{border-radius:0 7px 7px 0;margin-left:-1px}
+#mapTools button[aria-pressed=true]{position:relative}
+#mapState:empty{display:none}
+#mapCredit{margin-left:auto;font-size:11px}
+#mapCredit a{color:#c6dae3;text-decoration:underline;text-underline-offset:2px}
+#mapRetry,#mapState.amber{color:var(--amber)}

@@ -241,11 +241,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ship", type=Path, help="Extracted OCC-Net-Replay folder or Fusion.csv"
     )
+    parser.add_argument(
+        "--openseamap",
+        action="store_true",
+        help="Show OpenStreetMap and OpenSeaMap tiles for the visible area online",
+    )
     parser.add_argument("--port", type=int, default=8794)
     args = parser.parse_args()
     serve.PORT = args.port
     with serve.ThreadingHTTPServer(("127.0.0.1", args.port), serve.Handler) as server:
         server.offline = True
+        server.online_map = args.openseamap
         server.assets = prepare(
             args.folder, args.cells, args.maplibre, args.horizons, args.ship
         )

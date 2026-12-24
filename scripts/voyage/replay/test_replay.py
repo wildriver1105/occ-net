@@ -145,3 +145,19 @@ class LocalReviewTest(unittest.TestCase):
             self.assertEqual(rows[0][0][5], "좌현 후보")
             with self.assertRaises(ValueError):
                 attach([[[0, [], 0], [0.5, [], 0]]], s, Path(root), f)
+
+    def test_online_tiles_are_opt_in_and_limited_to_map_hosts(self):
+        offline = serve.replay_policy()
+        online = serve.replay_policy(True)
+        self.assertNotIn("https:", offline)
+        directives = {k: set(v) for k, *v in (x.split() for x in online.split(";"))}
+        self.assertEqual(
+            directives["connect-src"],
+            {
+                "'self'",
+                "https://tile.openstreetmap.org",
+                "https://tiles.openseamap.org/seamark/",
+            },
+        )
+        self.assertEqual(directives["default-src"], {"'self'"})
+        self.assertEqual(directives["frame-ancestors"], {"'none'"})

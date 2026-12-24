@@ -34,6 +34,15 @@
 <div id="radar"><canvas width="324" height="324" id="ppi"></canvas><span id="radarNote">레이더</span></div>
 <div id="diff"></div>
 </div>
+<div id="mapTools" class="row" hidden>
+<div class="row" role="group" aria-label="배경 지도">
+<button id="savedMap" aria-pressed="true">저장 지도</button>
+<button id="seaMap" aria-pressed="false" title="화면에 보이는 지역의 지도 타일을 인터넷으로 요청합니다">OpenSeaMap</button>
+</div>
+<small role="status" id="mapState"></small>
+<button id="mapRetry" hidden>재시도</button>
+<small id="mapCredit" hidden><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · <a href="https://www.openseamap.org/" target="_blank" rel="noopener">OpenSeaMap</a></small>
+</div>
 </section>
 </div>
 <section class="experiment" id="depthPanel" hidden>

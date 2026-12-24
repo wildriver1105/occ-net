@@ -3,7 +3,9 @@ const $=id=>document.getElementById(id);
 const get=async path=>{
   const res=await fetch(path);
   if(!res.ok)throw Error(path+' · '+res.status);
-  return res.json();
+  const result=await res.json();
+  if(path==='/session.json'&&result.review)result.review.onlineMap=res.headers.get('X-Replay-Map')==='OpenSeaMap';
+  return result;
 };
 const kst=t=>new Date((t+9*3600)*1000).toISOString().slice(11,19);
 const duration=s=>new Date(Math.max(0,s)*1000).toISOString().slice(11,19);
@@ -370,8 +372,61 @@ function depthIcon(value){
   }
   return id;
 }
+// Display tiles sit above the local water mask and below every voyage layer.
+// Removing the sources on switch-off also stops requests while the ship moves.
+function setupSeaMap(){
+  const layers=[
+    ['osm-base','https://tile.openstreetmap.org/{z}/{x}/{y}.png',19],
+    ['sea-marks','https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png',17]
+  ];
+  const state=$('mapState'),retry=$('mapRetry');
+  let active=false,timer;
+  function select(online,message=''){
+    clearTimeout(timer);
+    active=online;
+    $('savedMap').setAttribute('aria-pressed',!online);
+    $('seaMap').setAttribute('aria-pressed',online);
+    $('mapCredit').hidden=!online;
+    state.textContent=message||(online?'지도 연결 중':'오프라인');
+    state.className=message?'amber':'';
+    retry.hidden=!message;
+    for(const [id] of layers){
+      if(map.getLayer(id))map.removeLayer(id);
+      if(map.getSource(id))map.removeSource(id);
+    }
+    if(!online)return;
+    if(!navigator.onLine){select(false,'인터넷 연결 없음');return}
+    for(const [id,url,maxzoom] of layers){
+      map.addSource(id,{type:'raster',tiles:[url],tileSize:256,maxzoom});
+      map.addLayer({id,type:'raster',source:id,paint:{'raster-fade-duration':0}},'area');
+    }
+    timer=setTimeout(()=>{if(active)select(false,'지도 응답 지연')},20000);
+  }
+  function checkLoaded(){
+    if(active&&layers.every(([id])=>map.getSource(id)&&map.isSourceLoaded(id))){
+      clearTimeout(timer);
+      if(retry.hidden)state.textContent='';
+    }
+  }
+  map.on('idle',checkLoaded);
+  map.on('sourcedata',e=>{
+    if(e.tile&&layers.some(([id])=>id===e.sourceId))checkLoaded();
+  });
+  map.on('error',e=>{
+    if(!active||!layers.some(([id])=>id===e.sourceId))return;
+    // A missing seamark must not remove the local chart or interrupt playback.
+    state.textContent=e.sourceId==='sea-marks'?'항로표지 일부 미수신':'배경 일부 미수신';
+    state.className='amber';
+    retry.hidden=false;
+  });
+  window.addEventListener('offline',()=>{if(active)select(false,'인터넷 연결 끊김')});
+  $('savedMap').onclick=()=>select(false);
+  $('seaMap').onclick=retry.onclick=()=>select(true);
+  select(true);
+}
 async function setupMap(){
   let style;
+  if(data.review?.onlineMap)$('mapTools').hidden=false;
   if(data.portable){
     style={version:8,sources:{ocean:{type:'geojson',data:await get('/water.geojson')}},
       layers:[{id:'earth',type:'background',paint:{'background-color':'#a4d6a2'}},
@@ -444,6 +499,7 @@ async function setupMap(){
     setVisibility('track',['track','border']);
     setVisibility('chart',['area','edge','beacon','depth']);
     setVisibility('targets',['ais']);
+    if(data.review?.onlineMap)setupSeaMap();
     ready=true;
     if(location.hash==='#detour'&&$('zoomRoute').getAttribute('aria-pressed')!=='true')$('zoomRoute').click();
     if(location.hash==='#compare'&&now===overlap?.time)focusPoint(overlap);

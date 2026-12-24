@@ -16,6 +16,19 @@ PORT = 8791
 TILES = r"/api/basemap/(?:[0-9]{1,2}/[0-9]{1,6}/[0-9]{1,6}\.mvt|fonts/Noto%20Sans%20(?:Regular|Medium|Italic)/[0-9]+-[0-9]+\.pbf|sprites/light(?:@2x)?\.(?:png|json))"
 
 
+def replay_policy(online_map=False):
+    tiles = (
+        " https://tile.openstreetmap.org https://tiles.openseamap.org/seamark/"
+        if online_map
+        else ""
+    )
+    return (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; "
+        f"connect-src 'self'{tiles}; img-src 'self' data: blob:{tiles}; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    )
+
+
 def byte_range(header, size):
     if not header:
         return 0, size - 1
@@ -183,8 +196,11 @@ class Handler(BaseHTTPRequestHandler):
             )
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'",
+                replay_policy(getattr(self.server, "online_map", False)),
             )
+            if path == "/session.json" and getattr(self.server, "online_map", False):
+                self.send_header("X-Replay-Map", "OpenSeaMap")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()

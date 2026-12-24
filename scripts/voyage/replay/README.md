@@ -79,3 +79,16 @@ review.py 실행 인자에 `--ship "/경로/Fusion.csv"`를 추가한다. 같은
 ```sh
 node review_report.cjs "$DATA" "$DATA/../results/depth-check.csv" 2.1 0.5 0
 ```
+
+### OpenSeaMap 배경 지도
+
+실선 대조 서버에서 온라인 지도를 사용하려면 review.py 실행 명령에 `--openseamap`을 추가한다. 이 옵션이 없으면 기존 오프라인 화면과 외부 요청 제한이 유지된다.
+
+```sh
+python3 review.py "$DATA" "$CELLS" "$MAPLIBRE" --ship "$SHIP/Fusion.csv" --openseamap --port 8795
+```
+
+- ‘해도 · 항적’ 아래에서 ‘저장 지도’와 ‘OpenSeaMap’을 전환한다. 지도 중심, 확대 단계, 재생 시각과 자선 추적 설정이 유지된다.
+- 온라인 모드에서는 브라우저가 현재 지도 영역의 [OpenStreetMap 배경](https://operations.osmfoundation.org/policies/tiles/)과 [OpenSeaMap 항로표지](https://wiki.openseamap.org/wiki/OpenSeaMap-dev%3AServer)를 HTTPS로 요청한다. 타일 번호로 조회 해역과 확대 단계를 알 수 있다. 영상과 센서 로그는 전송하지 않는다. 타일을 일괄 저장하지 않는다.
+- 브라우저가 연결 끊김을 감지하면 저장 지도로 전환한다. 일부 타일을 받지 못하면 지도 아래의 ‘재시도’를 사용한다. 항로표지는 등록 지역과 확대 단계에 따라 다르게 보일 수 있다.
+- 온라인 지도는 배경 표시용이다. 수심, 항적, AIS, 레이더와 우회 후보는 기존 항차 기록에서 가져오고 항로 계산에는 로컬 수면 경계와 해도 수심점을 사용한다.
