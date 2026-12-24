@@ -147,7 +147,7 @@ async function detectFrame(){
   }
 }
 function frameAt(seconds){
-  if($('engine').value==='off')return null;
+  if($('engine').value==='off'||data.review)return null;
   if($('engine').value==='saved'){
     const frames=cache[clip];
     if(!frames)return null;
@@ -165,8 +165,9 @@ function setupExperiment(){
   rawReturn=(data.tracks[1]?.points||[]).map(xy);
   $('rawRoute').onchange=()=>{showPlan();draw()};
   for(const c of data.clips){
-    const cal={autoY:true};
+    const cal={autoY:$('autoY').checked};
     for(const id of fields)cal[id]=Number($(id).value);
+    if(data.review)cal.horizon=data.review.horizons[calibrations.length];
     calibrations.push(cal);
   }
   $('sample').onclick=()=>reviewNext(false,true,false,true);
@@ -283,7 +284,7 @@ function drawExperiment(pos,vals,sync){
   const sensors=F.sample(sync,pos,vals,ais,echoes);
   const chart=coast(pos);
   renderSensors(pos,sensors);
-  const opts={sensors,chart,beam:Number($('beam').value)||3.6,extra:Number($('extra').value)||1.5,priorSide:$('engine').value==='live'?preferredSide:0};
+  const opts={sensors,chart,beam:Number($('beam').value)||3.6,extra:Number($('extra').value)||1.5,requireRadar:!!data.review,priorSide:$('engine').value==='live'?preferredSide:0};
   if(!cal||video.readyState<2||video.seeking||Math.abs(video.currentTime-(now-data.clips[clip].start))>.45){
     drawAvoidance(null,{},null,null,opts);
   }
@@ -316,7 +317,7 @@ function drawExperiment(pos,vals,sync){
     $('sea').textContent='계획선 전방 · 지도상 수로';
   }
   const evaluation={path,heading,auto,y0,hits:boxes.filter(b=>b[0]<3&&crosses(projected,b))};
-  const out=frame?inspectCorridor(evaluation,boxes,cal,opts):null;
+  const out=(frame||data.review)?inspectCorridor(evaluation,boxes,cal,opts):null;
   if(out)out.cut=cut;
   if(out?.matched)$('scan').textContent+=' · 영상 일치 '+out.matched;
   if(out?.hazards)$('forecast').textContent+=' · 경로 간섭 '+out.hazards;
@@ -347,7 +348,10 @@ function drawExperiment(pos,vals,sync){
     const dist=kind>=3?'':obj?(obj.source?' · '+obj.source.slice(6)+' ':' · 약 ')+Math.round(obj.distance)+'m':' · 거리 미정';
     caption((conflict?'경로 내 · ':hit?'겹침 · ':'')+kinds[kind]+' '+Math.round(confidence*100)+'%'+dist,x-2,ly,color);
   }
-  if(frame){
+  if(data.review){
+    $('vision').textContent='수평선 '+num(cal.horizon)+'% · 수동 추정';
+    $('check').textContent='레이더·AIS 기반 · 수심 미반영';
+  }else if(frame){
     $('vision').textContent='후보 '+count+'개 · '+frame.device.toUpperCase()+' '+frame.ms+' ms';
     $('check').textContent=hits.length?'화면상 겹침 · '+hits.join(', '):'Resonance 11s · 물체 후보';
     if(hits.length)caption('화면상 겹침 '+hits.length+'건',780,14,'#ff9393');
@@ -382,16 +386,17 @@ async function reviewNext(detour=false,global=false,match=false,sample=false){
     let best=-Infinity,stamp=null;
     for(const i of indices){
       const c=data.clips[i],ref=reference(i),cal=calibrations[i];
-      if(!cache[i]?.length){
+      if(!data.review&&!cache[i]?.length){
         const parsed=await get('/vision-'+i+'.json');
         if(parsed.name!==c.name||parsed.start!==(c.metadataStart??c.start))throw Error();
         cache[i]=parsed.frames;
       }
-      const rows=cache[i],first=global?0:prior(rows,now-c.start+1)+1;
+      const rows=data.review?reviewRows[i]:cache[i],first=global?0:prior(rows,now-c.start+1)+1;
       for(let k=0;k<rows.length;k++){
         if(k%160===0)await new Promise(resolve=>setTimeout(resolve,0));
         if(epoch!==startEpoch)return;
-        const [t,boxes]=rows[(first+k)%rows.length];
+        const [t,observations]=rows[(first+k)%rows.length];
+        const boxes=data.review?[]:observations;
         const time=c.start+t+cal.offset;
         const ship=F.recent(gps,time,2),row=F.recent(meters,time,1);
         if(!ship||!row)continue;
@@ -399,7 +404,7 @@ async function reviewNext(detour=false,global=false,match=false,sample=false){
         let score=0;
         if(match||detour){
           const sensors=F.sample(time,ship,row,ais,echoes);
-          const o=inspectCorridor(e,boxes,cal,{beam:+$('beam').value,extra:+$('extra').value,sensors,chart:coast(ship)});
+          const o=inspectCorridor(e,boxes,cal,{beam:+$('beam').value,extra:+$('extra').value,sensors,chart:coast(ship),requireRadar:!!data.review});
           if(match?!o.matched:!o.choice)continue;
           score=Math.max(0,...o.objects.filter(x=>match?x.source:o.hits.has(x)).map(x=>x.box[1]))+(o.matched?1:0);
         }else if(sample){
@@ -416,8 +421,9 @@ async function reviewNext(detour=false,global=false,match=false,sample=false){
     }
     if(stamp!=null){
       if(detour)$('corridor').checked=true;
-      $('pathOn').checked=true;$('engine').value='saved';autoFollow(true);
+      $('pathOn').checked=true;if(!data.review)$('engine').value='saved';autoFollow(true);
       seek(stamp+.001);
+      if(data.review)showDecks();
     }else b.textContent='해당 후보 없음';
   }catch{b.textContent='저장 결과 없음'}
   finally{
@@ -457,6 +463,9 @@ function inspectCorridor(e,boxes,cal,options={}){
   result.hazards=[...result.hits].filter(o=>o.source).length;
   if(path&&options.chart&&!options.chart.strip(path.local.slice(0,91),result.pad)){
     result.choice=null;result.reason='지도상 육지 또는 수면 경계';
+  }
+  if(options.requireRadar&&options.sensors?.radarAge==null){
+    result.choice=null;result.reason='레이더 공백 · 시험선만 표시';
   }
   if(!enabled)result.reason='수평선·방위 미확인';
   if(path&&Math.abs(path.delta)>=75){result.choice=null;result.reason='진입각 범위 초과'}
@@ -506,7 +515,7 @@ function drawAvoidance(pos,e,out,cal,opts){
   const sorted=(out?.objects||[]).slice().sort((a,b)=>Number(out.hits.has(b))-Number(out.hits.has(a))||a.distance-b.distance);
   const o=sorted[0];
   $('rangeNote').textContent=o?(out.hits.has(o)?'경로 내 ':'최근접 ')+kinds[o.box[0]]+' 후보 약 '+num(o.distance,0)+' m · ±4px 적용 시 '+Math.floor(o.near)+'–'+Math.ceil(o.far)+' m':'단안 거리 추정 대기';
-  const hold=out&&(out.hits.size||out.reason==='경로상 거리 미정'||out.reason?.startsWith('지도상'));
+  const hold=out&&(out.hits.size||out.reason==='경로상 거리 미정'||out.reason?.startsWith('지도상')||out.reason?.startsWith('레이더 공백'));
   const status=!out?'계산 대기':choice?(choice.side<0?'좌현':'우현')+' 우회 후보 · '+choice.width+' m 편위 · '+Math.round(choice.finish)+' m 후 복귀':(hold?'보류 · ':'')+out.reason;
   $('avoidNote').textContent=status;
   $('avoidNote').className=choice?'pink':hold?'amber':'';

@@ -36,6 +36,17 @@
 </div>
 </section>
 </div>
+<section id="localReview" hidden>
+<div class="row reviewTools">
+<strong class="mint">실선 대조</strong>
+<button id="radarEvent">다음 레이더 간섭</button>
+<button id="largestGap">영상 내 위치 차이 최대</button>
+<button id="mostBuoys">부표 후보 최다</button>
+<label><input id="farm" type="checkbox"> FarmNet 부표 후보</label>
+<span class="grow"></span><small id="sampleInfo"></small>
+</div>
+<div class="row reviewTools"><span id="sourceInfo"></span><span class="grow"></span><small id="syncInfo"></small></div>
+</section>
 <section class="experiment">
 <div class="row fusion"><strong>센서 결합</strong><span id="scan"></span><span id="forecast"></span><span id="sea"></span>
 <span class="grow"></span><label><input type="checkbox" id="pred" checked> 예상 이동선</label><button id="match">다음 결합</button></div>
@@ -94,6 +105,16 @@
 <div id="meta"></div>
 <p>선박 GPS는 관측 컴퓨터의 수신 시각, 오씨안은 GPX 측정 시각입니다. 영상이 없는 구간에는 계기와 해도만 재생됩니다. 각 GPX 지점은 0.75초 이내 가장 가까운 선박 위치와 비교했습니다. GPX 점 사이를 보간하지 않습니다. 지도에서 점을 선택하면 해당 시각으로 이동합니다.</p>
 <p id="chartInfo"></p></details>
+</section>
+<section class="analysis" id="downloads" hidden>
+<h2>실선 분석 자료</h2>
+<p>해안선은 오씨안에 저장된 OpenStreetMap 자료에서 추출했습니다. 방파제와 잔교 등 구조물을 수면에서 제외했습니다. 해도 객체와 수심은 관측 당시의 표시 자료입니다. 수심, 조위, 통항 제한은 경로 계산에 적용하지 않습니다.</p>
+<p>분홍색 띠는 사후 시험 경로와 레이더·AIS를 이용한 기주 모의 계산입니다. 수평선은 영상별 수동 추정값입니다. 노란 원은 30프레임마다 분석한 FarmNet 부표 후보입니다. 반사광 등 오인식이 있어 우회 판단에서 제외합니다. 선박의 Resonance 11s 검출 결과는 포함되어 있지 않습니다.</p>
+<div class="row controls" id="csvLinks"></div>
+<details><summary>선박 Fusion.csv와 센서값 비교</summary>
+<p>기본 설정으로 생성한 CSV를 선택하면 이 브라우저에서만 비교합니다. 같은 영상과 프레임의 검출은 한 표본으로 셉니다. 영상 검출과 우회 판단은 비교에서 제외합니다.</p>
+<label>선박 결과 <input type="file" id="compare" accept=".csv"></label> <span id="comp" class="mint" role="status"></span>
+</details>
 </section>
 <footer>저장 기록 재생 전용 · 실제 항해 및 장비 제어와 분리됨 · 지도 © OpenStreetMap 기여자 · Protomaps · 국립해양조사원 자료</footer>
 </main></body></html>

@@ -38,3 +38,40 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(serve.byte_range("bytes=80-150", 100), (80, 99))
         with self.assertRaises(ValueError):
             serve.byte_range("bytes=100-", 100)
+
+
+class LocalReviewTest(unittest.TestCase):
+    def test_island_and_mainland_are_not_water(self):
+        from scripts.voyage.replay.osm_coast import geom, water_faces
+
+        bounds = geom.box(0, 0, 10, 10)
+        mainland = geom.LineString([(0, 2), (10, 2)])
+        island = geom.LineString([(3, 4), (3, 5), (4, 5), (4, 4), (3, 4)])
+        (water,) = water_faces(bounds, [mainland, island])
+        self.assertTrue(water.contains(geom.Point(5, 6)))
+        self.assertFalse(water.contains(geom.Point(3.5, 4.5)))
+        self.assertFalse(water.contains(geom.Point(1, 1)))
+        with self.assertRaises(ValueError):
+            water_faces(bounds, [mainland, geom.LineString([(3, 4), (3, 5)])])
+        with self.assertRaises(ValueError):
+            water_faces(bounds, [mainland, geom.reverse(island)])
+
+    def test_refuse_misaligned_samples(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.voyage.replay.review import samples
+
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "data"
+            folder.mkdir()
+            (folder / "farmnet-0.json").write_text("[[0,[[12,34,0.7,0.3]]]]")
+            dest = Path(root) / "results"
+            dest.mkdir()
+            (dest / "sensor-pts.csv").write_text(
+                "clip,frame,pts_s,unix,corrected_radar_hits\n1,0,0,100,0\n"
+            )
+            clip = dict(start=100, end=101, frames=20)
+            self.assertEqual(samples(folder, {"clips": [clip]})[0][0][2], 0)
+            clip["start"] = 99.9
+            with self.assertRaises(ValueError):
+                samples(folder, {"clips": [clip]})

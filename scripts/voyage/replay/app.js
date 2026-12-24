@@ -87,6 +87,82 @@ video.addEventListener('ended',()=>{
   if(clip>=0&&playing)seek(data.clips[clip].end);
 });
 const labels=[['대지 속력','kn'],['대지 침로','°'],['자북 선수방위','°'],['롤','°'],['피치','°'],['겉보기 풍속','kn'],['수심','m'],['위성','개']];
+let reviewRows;
+function showDecks(){
+  document.querySelector('.decks').scrollIntoView({block:'nearest'});
+}
+function setupReview(){
+  document.querySelector('.pill').textContent='사후 분석 · 제어 없음';
+  $('rangeNote').hidden=true;
+  $('localReview').hidden=$('downloads').hidden=false;
+  $('localReview').before(document.querySelector('.timeline'));
+  $('engine').replaceChildren(new Option('레이더 · AIS + 수면 경계','sensors'));
+  $('autoY').checked=false;
+  for(const id of ['autoY','coast','sample','review','match']){
+    const el=$(id);
+    (el.closest('label')||el).hidden=true;
+  }
+  $('sourceInfo').textContent='오씨안 해안선 · 관측 해도 '+data.chartTimes.length+'세트 · 영상 검출은 비교 전용';
+  $('farm').onchange=draw;
+  $('compare').onchange=async()=>{
+    const file=$('compare').files[0];
+    $('comp').textContent='';
+    if(!file)return;
+    try{
+      const res=await fetch('/sensor-pts.csv');
+      if(!res.ok)throw Error('센서 대조표가 없습니다.');
+      const result=Fusion.compareReport(await res.text(),await file.text(),data.clips);
+      if(file!==$('compare').files[0])return;
+      const {matched,mismatch,missing,extra,fields}=result;
+      $('comp').textContent='표본 일치 '+matched+' · 불일치 '+mismatch+' · 누락 '+missing+' · 범위 밖 '+extra+
+        (fields.length?' · 차이 항목 '+fields.join(', '):'');
+    }catch(err){$('comp').textContent=err.message}
+  };
+  $('mostBuoys').onclick=()=>{
+    if(clip<0)return;
+    const best=reviewRows[clip].reduce((a,b)=>a[1].length>=b[1].length?a:b);
+    $('farm').checked=true;setPlaying(false);autoFollow(true);
+    seek(data.clips[clip].start+best[0]);showDecks();
+  };
+  const contacts=reviewRows.flatMap((rows,i)=>rows.filter(r=>r[2]>0).map(r=>data.clips[i].start+r[0]));
+  $('radarEvent').onclick=()=>{
+    if(!contacts.length)return;
+    setPlaying(false);autoFollow(true);
+    seek(contacts.find(t=>t>now+.01)??contacts[0]);showDecks();
+  };
+  $('radarEvent').disabled=!contacts.length;
+  $('radarEvent').title='기본 시험선과 선폭으로 사전 계산한 장면';
+  $('largestGap').disabled=!overlap;
+  $('largestGap').onclick=()=>{focusPoint(overlap);showDecks()};
+  for(const [file,label] of [['DJI-sync','영상 시각 보정'],['frame-time','전체 프레임 시각'],['sensor-pts','센서 표본'],['BEV-check','선박 자세 대조'],['FarmNet','부표 후보']]){
+    if(!data.review.downloads.includes(file))continue;
+    const a=document.createElement('a');a.href='/'+file+'.csv';a.download=file+'.csv';
+    a.textContent=label+' CSV ↓';$('csvLinks').append(a);
+  }
+}
+function drawReview(pos,vals,sync){
+  const c=data.clips[clip],rows=reviewRows[clip];
+  $('mostBuoys').disabled=!c;
+  $('sampleInfo').textContent='';
+  $('syncInfo').textContent='';
+  if(!c)return;
+  const elapsed=now-c.start;
+  const i=prior(rows,elapsed+1e-6),entry=rows[i];
+  const gpsAge=pos?num(sync-pos[0],3):'—';
+  const trueAngle=Number.isFinite(vals[3])&&Number.isFinite(vals[12])?num((vals[3]+vals[12]+360)%360)+'°':'—';
+  $('syncInfo').textContent='시계 보정 '+num(c.start-(c.metadataStart??c.start))+' s · GPS 경과 '+gpsAge+' s · 진북 선수 '+trueAngle;
+  if(!entry||elapsed-entry[0]>.52||video.seeking||video.readyState<2||Math.abs(video.currentTime-elapsed)>.45)return;
+  const [pts,dots]=entry;
+  $('sampleInfo').textContent='표본 '+(i*30).toLocaleString()+' · PTS '+num(pts,3)+' s · 부표 후보 '+dots.length+'개';
+  if(!$('farm').checked)return;
+  pen.save();
+  for(const [x,y] of dots){
+    pen.beginPath();pen.arc(x,y,6,0,Math.PI*2);
+    pen.strokeStyle='#27232a';pen.lineWidth=4;pen.stroke();
+    pen.strokeStyle='#ffdf58';pen.lineWidth=2;pen.stroke();
+  }
+  pen.restore();
+}
 function setup(){
   $('date').textContent=new Date((data.start+32400)*1000).toISOString().slice(0,10).replaceAll('-','.');
   $('first').textContent=kst(data.start);$('last').textContent=kst(data.end);
@@ -184,6 +260,7 @@ function draw(){
   $('diff').textContent=!ship||sync-ship[0]>2?'선박 GPS 공백':fresh?'GPX '+kst(p.time)+' · '+num(p.error)+' m':p?'GPX '+Math.floor(sync-p.time)+'초 전':'GPX 대기';
   const pos=ship&&sync-ship[0]<2?ship:null;
   drawExperiment(pos,vals,sync);
+  if(reviewRows)drawReview(pos,vals,sync);
   renderMap(pos,targets,fresh?p:null,sync,vals);
   if(!$('radar').hidden)drawRadar(sync);
 }
@@ -266,6 +343,20 @@ function updateOwn(ship,vals){
   ownMarker.setLngLat(shipXY(ship));
   if(!attached)ownMarker.addTo(map);
 }
+// Render the stored depth soundings without a remote font/glyph service.
+function depthIcon(value){
+  const id='depth-'+value;
+  if(!map.hasImage(id)){
+    const canvas=document.createElement('canvas');
+    canvas.width=90;canvas.height=32;
+    const g=canvas.getContext('2d');
+    g.font='600 22px sans-serif';g.textAlign='center';g.textBaseline='middle';
+    g.lineWidth=5;g.strokeStyle='#f2fafc';g.strokeText(value,45,16);
+    g.fillStyle='#164563';g.fillText(value,45,16);
+    map.addImage(id,g.getImageData(0,0,90,32),{pixelRatio:2});
+  }
+  return id;
+}
 async function setupMap(){
   let style;
   if(data.portable){
@@ -303,7 +394,7 @@ async function setupMap(){
     map.addLayer({id:'area',type:'fill',source:'chart',filter:['==','$type','Polygon'],paint:{'fill-color':ink,'fill-opacity':.19}});
     map.addLayer({id:'edge',type:'line',source:'chart',filter:['in','$type','Polygon','LineString'],paint:{'line-color':ink,'line-width':1.3,'line-dasharray':[3,2]}});
     map.addLayer({id:'beacon',type:'circle',source:'chart',filter:['==','kind','mark'],minzoom:11.5,paint:{'circle-color':ink,'circle-radius':3,'circle-stroke-width':.8,'circle-stroke-color':'#fff'}});
-    if(data.portable)map.addLayer({id:'depth',type:'circle',source:'chart',filter:['==','kind','depth'],minzoom:13,paint:{'circle-radius':1.3,'circle-color':'#1a6287'}});
+    if(data.portable)map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:13,layout:{'icon-image':['get','depthIcon'],'icon-padding':6}});
     else map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:12.4,layout:{'text-field':['get','depth'],'text-font':['Noto Sans Medium'],'text-size':11,'text-padding':10},paint:{'text-color':'#164563','text-halo-color':'#f4fafa','text-halo-width':1.5}});
     const trail=gps.filter((p,i)=>i%9===0||i===gps.length-1).map(shipXY);
     source('track',[line(trail)]);
@@ -357,7 +448,11 @@ async function chartAt(index){
     const features=[];
     for(const [key,rows] of Object.entries(layers)){
       if(key==='depth'){
-        for(const p of rows)features.push(point([p.lon,p.lat],{kind:'depth',depth:String(p.depthM)}));
+        for(const p of rows){
+          if(!Number.isFinite(p.depthM))continue;
+          const depth=String(p.depthM);
+          features.push(point([p.lon,p.lat],{kind:'depth',depth,depthIcon:data.portable?depthIcon(depth):''}));
+        }
       }else{
         const ink=key.startsWith('V_SVC')?'#297c67':key.endsWith('_P')?'#be5050':key==='VI_MARCUL_A'?'#b9882b':'#756984';
         for(const f of rows)if(f.geometry)features.push({type:'Feature',geometry:f.geometry,properties:{ink,kind:'mark'}});
@@ -450,8 +545,9 @@ async function init(){
   const ordered=[...points].sort((a,b)=>b.error-a.error);
   peak=ordered.find(p=>data.tracks[1]?.points.includes(p))||ordered[0];overlap=ordered.find(p=>which(p.time)>=0);
   setup();
+  if(data.review){reviewRows=await get('/samples.json');setupReview()}
   setupExperiment();
-  if(data.portable)$('engine').querySelector('[value=live]').disabled=true;
+  if(data.portable&&!data.review)$('engine').querySelector('[value=live]').disabled=true;
   if(!data.portable&&location.port==='8791'){
     $('monitor').hidden=false;
     $('monitor').onclick=()=>window.open('http://127.0.0.1:8793/','_blank','noopener');
@@ -463,16 +559,19 @@ async function init(){
     if(/^#frame=\d+,\d+(?:\.\d+)?$/.test(hash)){
       const [i,pts]=hash.slice(7).split(',').map(Number);
       const c=data.clips[i];
-      if(c&&pts<c.end-c.start){$('engine').value='saved';seek(c.start+pts);loadSaved(i);return}
+      if(c&&pts<c.end-c.start){
+        if(!data.review){$('engine').value='saved';loadSaved(i)}
+        seek(c.start+pts);return
+      }
     }
     if(hash==='#peak'&&peak)return focusPoint(peak);
     if(hash==='#compare'&&overlap)return focusPoint(overlap);
     if(hash==='#start')return seek(data.start);
-    if(hash==='#detour'||hash==='#match'){
+    if(hash==='#detour'||(hash==='#match'&&!data.review)){
       seek(data.clips[0].start);
       return reviewNext(hash==='#detour',true,hash==='#match');
     }
-    if(hash==='#hit'){seek(main.start);return reviewNext()}
+    if(hash==='#hit'&&!data.review){seek(main.start);return reviewNext()}
     if(hash==='#fsd'&&!data.portable)$('engine').value='live';
     seek(hash==='#fsd'?main.start:data.clips[0].start);
     setPlaying(true);

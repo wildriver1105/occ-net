@@ -58,7 +58,13 @@ class Detector:
 def scan(folder, weights):
     import numpy as np
 
-    model = Detector(weights)
+    farmnet = weights is None
+    if farmnet:
+        from occnet.farms.detect import Detector as FarmDetector
+
+        model = FarmDetector()
+    else:
+        model = Detector(weights)
     session = json.loads((folder / "session.json").read_text())
     for i, c in enumerate(session["clips"]):
         video = folder / (Path(c["name"]).stem + ".mp4")
@@ -83,7 +89,7 @@ def scan(folder, weights):
         )
         if len(pts) != c["frames"] or pts[0] != 0:
             raise ValueError("Frame count or origin mismatch")
-        dest = folder / f"vision-{i}.json"
+        dest = folder / (f"farmnet-{i}.json" if farmnet else f"vision-{i}.json")
         rows = []
         args = [
             "ffmpeg",
@@ -112,7 +118,19 @@ def scan(folder, weights):
                 result = model.predict(
                     np.frombuffer(raw, np.uint8).reshape(540, 960, 3)
                 )
-                rows.append([pts[j], result["boxes"], result["ms"]])
+                if farmnet:
+                    dots = [
+                        [
+                            round(p.u, 1),
+                            round(p.v, 1),
+                            round(p.score, 4),
+                            round(p.context, 4),
+                        ]
+                        for p in result
+                    ]
+                    rows.append([pts[j], dots])
+                else:
+                    rows.append([pts[j], result["boxes"], result["ms"]])
                 if len(rows) % 300 == 0:
                     print(i, len(rows), pts[j], flush=True)
             if child.stdout.read(1) or child.wait():
@@ -120,7 +138,9 @@ def scan(folder, weights):
         tmp = dest.with_suffix(".part")
         tmp.write_text(
             json.dumps(
-                {
+                rows
+                if farmnet
+                else {
                     "name": c["name"],
                     "start": c.get("metadataStart", c["start"]),
                     "frames": rows,
@@ -134,4 +154,4 @@ def scan(folder, weights):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    scan(Path(sys.argv[1]), Path(sys.argv[2]))
+    scan(Path(sys.argv[1]), None if sys.argv[2] == "--farmnet" else Path(sys.argv[2]))

@@ -148,6 +148,38 @@ const Fusion=(()=>{
     }
     return end;
   }
-  return {sample,combine,advance,recent,leg,shore,visibleEnd};
+  // Both inputs are fixed, comma-free exports. A ship frame may have many boxes.
+  function compareReport(local,report,clips){
+    const rows=local.trim().split(/\r?\n/),keys=rows.shift().split(',');
+    const source=new Map();
+    for(const row of rows){
+      const values=row.split(',');
+      source.set(values[0]+'/'+values[1],Object.fromEntries(keys.map((k,i)=>[k,values[i]===''?null:Number(values[i])])));
+    }
+    const lines=report.trim().split(/\r?\n/),header=lines.shift().split(',');
+    if(header.length!==37||header[2]!=='PTS초'||header[29]!=='보정초')throw Error('Fusion.csv 열 형식을 확인하세요.');
+    const seen=new Set(),failed=new Set(),extra=new Set(),fields=new Set();
+    for(const line of lines){
+      const a=line.split(','),key=a[0]+'/'+a[1],v=source.get(key);
+      if(a.length!==37)throw Error('열 개수가 다른 행이 있습니다.');
+      if(!v){extra.add(key);continue}
+      seen.add(key);
+      function check(i,expected,eps){
+        const val=i===3?Date.parse(a[i]):Number(a[i]);
+        const ok=expected==null?a[i]==='':a[i].trim()!==''&&Math.abs(val-expected)<=eps;
+        if(!ok){failed.add(key);fields.add(header[i])}
+      }
+      check(2,v.pts_s,1e-6);check(3,v.unix*1000,1.1);
+      check(4,v.gps_age_s==null?null:v.unix-v.gps_age_s,1e-6);
+      check(5,v.lat,1e-7);check(6,v.lon,1e-7);check(7,v.hdg_true_deg,.0051);
+      check(9,a[8].includes('원본')?v.raw_ref_m:v.corrected_ref_m,.0051);
+      const c=clips[v.clip-1];
+      check(29,c.start-(c.metadataStart??c.start),.001);
+      check(30,v.nearest_radar_m,.051);check(31,v.nearest_ais_m,.051);
+      check(32,v.nearest_ais_cpa60_m,.051);check(34,v.radar_age_s,.0051);
+    }
+    return {matched:seen.size-failed.size,mismatch:failed.size,missing:source.size-seen.size,extra:extra.size,fields:[...fields]};
+  }
+  return {sample,combine,advance,recent,leg,shore,visibleEnd,compareReport};
 })();
 if(typeof module!=='undefined')module.exports=Fusion;

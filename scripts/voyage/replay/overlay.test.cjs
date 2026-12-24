@@ -106,3 +106,25 @@ test('a strip of land hides the water behind it, and out-of-map is unknown',()=>
   const points=[[0,0],[0,.5*m],[0,2.5*m]],pixels=points.map(()=>[480,320]);
   assert.equal(fusion.visibleEnd(points,pixels,270,s),2);
 });
+test('sensor-only review withholds a corridor during radar gaps or over mapped land',()=>{
+  const manual={...cal,autoY:false};
+  const view={...example,auto:false,hits:[]};
+  const sensors={obstacles:[],radarAge:null};
+  const options={requireRadar:true,sensors,chart:{strip:()=>true}};
+  const gap=inspectCorridor(view,[],manual,options);
+  assert.equal(gap.choice,null);
+  assert.match(gap.reason,/레이더 공백/);
+  sensors.radarAge=0;
+  assert.match(inspectCorridor(view,[],manual,options).reason,/미검출/);
+  options.chart.strip=()=>false;
+  assert.match(inspectCorridor(view,[],manual,options).reason,/지도상/);
+});
+test('sensor comparison groups detections by frame and reports missing samples',()=>{
+  const csv='clip,frame,pts_s,unix,hdg_true_deg\n1,0,0,100,25\n1,30,0.5,100.5,25';
+  const h=Array(37).fill(''),a=Array(37).fill('');
+  h[2]='PTS초';h[7]='방위';h[29]='보정초';
+  a[0]='1';a[1]='0';a[2]='0';a[3]=new Date(100000).toISOString();a[7]='25';a[29]='-1';
+  const evaluate=hdg=>fusion.compareReport(csv,[h,a,a.map((v,i)=>i===7?hdg:v)].join('\n'),[{start:100,metadataStart:101}]);
+  assert.deepEqual(evaluate('25'),{matched:1,mismatch:0,missing:1,extra:0,fields:[]});
+  assert.deepEqual(evaluate('24'),{matched:0,mismatch:1,missing:1,extra:0,fields:['방위']});
+});

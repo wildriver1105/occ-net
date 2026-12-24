@@ -20,3 +20,9 @@ main{padding:16px 0}.decks{display:grid;grid-template-columns:1.22fr 1fr;gap:14p
 
 .geo .cap{flex-wrap:wrap}.ownMarker{pointer-events:none!important}.corridor{gap:7px 10px}.corridor #rangeNote{font-size:12px}
 .fusion{flex-wrap:wrap;color:#b5cdda;font-size:13px;gap:6px 14px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:8px}.fusion strong,#match{color:var(--mint)}
+#localReview{padding:10px 15px;margin-top:12px}
+.reviewTools{flex-wrap:wrap;font-size:13px;gap:6px 12px}
+.reviewTools + .reviewTools{margin-top:8px;color:var(--soft)}
+.reviewTools button{padding:5px 10px;min-height:32px;font-size:13px}
+.reviewTools label{color:#ffdf78}
+#downloads p{font-size:14px;max-width:94ch}
