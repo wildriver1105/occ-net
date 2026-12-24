@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from ipaddress import IPv4Address
 from pathlib import Path
 
+from .archive import Archive
 from .axiom import Navigation
 from .gateway import messages, navigation_row
 
@@ -98,7 +99,7 @@ def check_space(root):
         raise OSError("저장 공간이 1 GiB 미만입니다.")
 
 
-def capture(sock, root, expected_id):
+def capture(sock, root, expected_id, *, mirror=False):
     # A new decoder per socket prevents stale legs and fragments crossing sessions.
     nav = Navigation()
     rows = messages(lines(sock), sock, expected_id=expected_id)
@@ -111,6 +112,7 @@ def capture(sock, root, expected_id):
     next_status = start
     next_space = start + 60
     with (
+        Archive(session, navigation_row(first), mirror) as archive,
         (session / "gateway.jsonl").open("x", encoding="utf-8", buffering=1) as raw,
         (session / "navigation.jsonl").open(
             "x", encoding="utf-8", buffering=1
@@ -129,6 +131,7 @@ def capture(sock, root, expected_id):
             if now >= next_space:
                 check_space(root)
                 next_space = now + 60
+            archive.record(row, wall + (now - start))
             event = navigation_row(row)
             if event is not None:
                 event["timestamp"] = wall + (now - start)
@@ -155,13 +158,14 @@ def capture(sock, root, expected_id):
                     "recording",
                     session=session.name,
                     counts=counts,
+                    archive=archive.snapshot(),
                     errors=nav.errors,
                     sources=sorted(nav.sources),
                 )
                 next_status = now + 3
 
 
-def run(root, expected_id, *, wait=time.sleep):
+def run(root, expected_id, *, wait=time.sleep, mirror=False):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     delay = 2
     while True:
@@ -171,7 +175,7 @@ def run(root, expected_id, *, wait=time.sleep):
             check_space(root)
             with connect() as sock:
                 started = time.monotonic()
-                capture(sock, root, expected_id)
+                capture(sock, root, expected_id, mirror=mirror)
         except (OSError, ValueError, RecursionError) as exc:
             if started is not None and time.monotonic() - started >= 30:
                 delay = 2
@@ -185,7 +189,7 @@ def main():
     parser.add_argument("--gateway-id", required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    run(ROOT, args.gateway_id)
+    run(ROOT, args.gateway_id, mirror=True)
 
 
 if __name__ == "__main__":

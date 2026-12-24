@@ -24,7 +24,7 @@ def build(folder):
         )
         bundle.writestr("occnet/__init__.py", "")
         bundle.writestr("occnet/route/__init__.py", "")
-        for filename in ("axiom.py", "gateway.py", "collector.py"):
+        for filename in ("archive.py", "axiom.py", "gateway.py", "collector.py"):
             bundle.write(SOURCE / filename, "occnet/route/" + filename)
     target = folder / "collector.pyz"
     temp.replace(target)
@@ -73,9 +73,19 @@ def main():
     temp.replace(PLIST)
     domain = f"gui/{os.getuid()}"
     job = f"{domain}/{LABEL}"
-    current = subprocess.run(["launchctl", "print", job], capture_output=True, check=False)
+    current = subprocess.run(
+        ["launchctl", "print", job], capture_output=True, check=False
+    )
     if current.returncode == 0:
         subprocess.run(["launchctl", "bootout", job], check=True)
+        import time
+
+        for _ in range(50):
+            if subprocess.run(
+                ["launchctl", "print", job], capture_output=True
+            ).returncode:
+                break
+            time.sleep(0.2)
     subprocess.run(["launchctl", "bootstrap", domain, str(PLIST)], check=True)
     print("Installed", LABEL)
 
