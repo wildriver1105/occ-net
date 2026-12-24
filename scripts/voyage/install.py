@@ -12,6 +12,23 @@ src = Path(__file__).resolve().parent
 os.umask(0o077)
 root.mkdir(parents=True, exist_ok=True)
 for name in sys.argv[1:]:
+    if name == "bev-ui":
+        # The running BEV handler reads assets per request. Keep the sensor
+        # process, current observation and Osean pairing alive across UI updates.
+        folder = root / "runtime/src/occnet/bev"
+        source = src.parents[1] / "src/occnet/bev"
+        for asset in ("ui.css", "ui.js", "index.html"):
+            target = folder / asset
+            content = (source / asset).read_bytes()
+            if asset == "index.html":
+                content = content.replace(
+                    b'id="voyageControls"', b'id="voyageControls" data-voyage-lan', 1
+                )
+            staged = target.with_suffix(".stage")
+            staged.write_bytes(content)
+            staged.replace(target)
+        print("Updated BEV web assets")
+        continue
     assert name in (
         "video",
         "station",

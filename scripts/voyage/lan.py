@@ -167,7 +167,7 @@ class Monitor(BaseHTTPRequestHandler):
                 if path == "/bev":
                     body = body.replace(
                         b"<body>",
-                        '<body><a href="/" style="color:#54e0cd;display:block;text-align:center;padding:8px">← 기록 상태 · 원격 읽기 전용</a>'.encode(),
+                        '<body><a href="/" style="color:#54e0cd;display:block;text-align:center;padding:8px">← 항해 기록 · 해도</a>'.encode(),
                     )
             else:
                 return self.send_error(404)

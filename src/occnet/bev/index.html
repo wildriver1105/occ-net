@@ -51,8 +51,21 @@
         <div id="status" role="status"></div>
         <span class="push"></span><span id="clock"></span>
         <button id="openTrial" hidden>AI 항로 테스트</button>
+        <div id="voyageControls" role="group" aria-label="관측 기록" hidden>
+          <span id="voyageStatus" role="status">관측 확인 중</span>
+          <button id="voyageStart" type="button" disabled>관측 시작</button>
+          <button id="voyageStop" type="button" disabled>관측 중지</button>
+        </div>
         <button id="pause">표시 일시정지</button>
       </div>
+      <dialog id="voyageConfirm" aria-labelledby="voyageQuestion">
+        <h2 id="voyageQuestion"></h2>
+        <p id="voyageDetails"></p>
+        <div class="bar">
+          <button id="voyageCancel" type="button" autofocus>취소</button>
+          <button id="voyageAccept" type="button"></button>
+        </div>
+      </dialog>
       <div id="notice" role="status" hidden></div>
       <div class="layout">
         <section class="panel map">

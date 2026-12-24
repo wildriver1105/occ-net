@@ -1673,6 +1673,128 @@ async function poll() {
   }
   setTimeout(poll, 210);
 }
+// The voyage service owns recording boundaries. Never send these to /control.
+function setupVoyageControls() {
+  const controls = $("voyageControls");
+  if (!controls) return;
+  const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+  if (local && !controls.hasAttribute("data-voyage-lan")) return;
+  if (!local && location.pathname !== "/bev") return;
+
+  const start = $("voyageStart"), stop = $("voyageStop"), status = $("voyageStatus");
+  const dialog = $("voyageConfirm"), accept = $("voyageAccept");
+  controls.hidden = false;
+  if (local) {
+    // The loopback-only sensor server has a self-only CSP and no archive API.
+    // Open the same BEV page on the ship's HTTPS host for explicit confirmation.
+    status.textContent = "관측 기록 · 새 창에서 확인";
+    start.disabled = stop.disabled = false;
+    for (const [button, action] of [[start, "start"], [stop, "stop"]]) {
+      button.onclick = () => window.open(
+        "https://occ-net.local/bev#confirm-" + action, "_blank", "noopener",
+      );
+    }
+    return;
+  }
+
+  const back = document.querySelector('body > a[href="/"]');
+  if (back) back.textContent = "← 항해 기록 · 해도";
+  const time = new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul", hourCycle: "h23",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  let active, busy = false, version = 0, timer;
+  let request = location.hash.match(/^#confirm-(start|stop)$/)?.[1];
+  if (request) window.history.replaceState(null, "", location.pathname);
+  function show(text, style = "") {
+    status.textContent = text;
+    status.className = style;
+  }
+  function confirmAction(action) {
+    if (busy || active === undefined || dialog.open) return;
+    const ending = action === "stop";
+    if (ending !== Boolean(active)) return;
+    $("voyageQuestion").textContent = ending ? "관측을 중지할까요?" : "관측을 시작할까요?";
+    $("voyageDetails").textContent = ending
+      ? time.format(active.start * 1000) + "에 시작한 구간을 ZIP으로 저장합니다. 원본 수집은 계속됩니다."
+      : "지금부터 새 구간을 기록하고 중지할 때 ZIP 파일로 저장합니다.";
+    accept.textContent = ending ? "중지하고 저장" : "관측 시작";
+    accept.dataset.action = action;
+    const expected = active?.id ?? null;
+    accept.onclick = () => {
+      dialog.close();
+      if (!busy && active !== undefined && (active?.id ?? null) === expected)
+        submit(action, expected);
+    };
+    dialog.showModal();
+  }
+  function renderSessions(data) {
+    const next = data.active ? data.items.find(item => item.id === data.active) : null;
+    if (next === undefined) throw Error("Missing observation");
+    if (dialog.open && active?.id !== next?.id) dialog.close();
+    active = next;
+    start.disabled = busy || !!active;
+    stop.disabled = busy || !active;
+    const recent = data.items[0];
+    if (active) show("● 관측 중 · " + time.format(active.start * 1000) + " 시작", "live");
+    else if (recent?.state === "pending") show("ZIP 저장 중");
+    else if (recent?.state === "retry") show("ZIP 저장 재시도 중", "warn");
+    else show(recent?.file ? "관측 대기 · ZIP 저장 완료" : "관측 대기");
+    status.title = recent?.file || "";
+    if (request) {
+      const action = request;
+      request = null;
+      confirmAction(action);
+    }
+  }
+  function unavailable(message) {
+    if (dialog.open) dialog.close();
+    active = undefined;
+    start.disabled = stop.disabled = true;
+    show(message, "warn");
+  }
+  async function update() {
+    if (busy) return;
+    const ticket = ++version;
+    try {
+      const response = await fetch("/recording", {cache: "no-store", signal: AbortSignal.timeout(4000)});
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (ticket === version) renderSessions(data.observations);
+    } catch {
+      if (ticket === version) unavailable("관측 상태 확인 불가 · 재시도 중");
+    } finally {
+      if (ticket === version) timer = setTimeout(update, 2000);
+    }
+  }
+  async function submit(action, expected) {
+    ++version;
+    clearTimeout(timer);
+    busy = start.disabled = stop.disabled = true;
+    show(action === "start" ? "관측 시작 중" : "중지 요청 중");
+    try {
+      const res = await fetch("/observation/" + action, {
+        method: "POST",
+        headers: {"X-OCC-Observation": "1", "Content-Type": "application/json"},
+        body: JSON.stringify({expected}), signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw Error();
+      const data = await res.json();
+      busy = false;
+      renderSessions(data);
+    } catch {
+      busy = false;
+      unavailable("관측 상태를 다시 확인합니다");
+    }
+    timer = setTimeout(update, 1000);
+  }
+  $("voyageCancel").onclick = () => dialog.close();
+  start.onclick = () => confirmAction("start");
+  stop.onclick = () => confirmAction("stop");
+  update();
+}
+setupVoyageControls();
+
 $("pause").onclick = () => {
   paused = !paused;
   $("pause").textContent = paused ? "표시 재개" : "표시 일시정지";

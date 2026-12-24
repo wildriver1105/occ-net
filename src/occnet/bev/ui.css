@@ -1468,3 +1468,53 @@ form > .bar:last-child {
 #oseanBar select { min-width: 0; max-width: 100%; }
 #oseanBar button { min-height: 34px; padding: 5px 10px; }
 #oseanEnd { margin-left: auto; }
+
+/* Recording an interval is independent of pausing the local display. */
+main > .bar:has(#voyageControls:not([hidden])) {
+  flex-wrap: wrap;
+  padding-block: 10px;
+}
+#voyageControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#voyageStatus {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#voyageStatus.live { color: var(--mint); }
+#voyageStatus.warn { color: var(--amber); }
+#voyageStart:enabled, #voyageAccept[data-action="start"] {
+  color: var(--mint);
+  border-color: #288176;
+  background: #123831;
+}
+#voyageStop:enabled, #voyageAccept[data-action="stop"] {
+  color: #ffb6a0;
+  border-color: #955249;
+  background: #452825;
+}
+#voyageStart::before, #voyageStop::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: currentColor;
+  border-radius: 2px;
+}
+#voyageStart::before { border-radius: 50%; }
+#voyageControls button:disabled { opacity: .45; }
+#voyageControls button:enabled:hover, #voyageAccept:hover { filter: brightness(1.23); }
+#voyageConfirm { width: min(410px, 94vw); padding: 22px; }
+#voyageConfirm p { color: var(--muted); line-height: 1.7; }
+#voyageConfirm .bar { justify-content: flex-end; }
+@media (max-width: 960px) {
+  #voyageControls { order: 5; width: 100%; }
+  #voyageStatus { margin-right: auto; }
+}
+@media (max-width: 460px) {
+  #voyageStatus { width: 100%; }
+  #voyageControls button { flex: 1; }
+}
