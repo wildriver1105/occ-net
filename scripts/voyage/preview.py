@@ -31,7 +31,7 @@ class Tail:
         self.path = path
         self.watch = watch
         self.fp = path.open("rb")
-        self.catchup = max(0, path.stat().st_size - 160000)
+        self.catchup = max(0, path.stat().st_size - 1200000)
 
     def read(self, n):
         end = time.monotonic() + 7
@@ -70,6 +70,9 @@ def frames(name, watch):
                 )
                 enc.pix_fmt = "yuvj420p"
                 last = 0
+                # Recorder names each segment by receipt time in microseconds
+                # and rebases packet DTS. A Matroska cluster arrives in bursts.
+                start = int(path.stem) / 1_000_000
                 for packet in feed.demux(stream):
                     if not watch():
                         return
@@ -81,6 +84,12 @@ def frames(name, watch):
                     if not last:
                         last = -1
                     for frame in packet.decode():
+                        if frame.time is not None:
+                            delay = start + frame.time + 1.25 - time.time()
+                            if delay < -0.4:
+                                continue
+                            if 0 < delay < 1.6:
+                                time.sleep(delay)
                         now = time.monotonic()
                         if now - last < 0.075:
                             continue

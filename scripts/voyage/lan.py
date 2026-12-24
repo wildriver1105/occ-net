@@ -110,9 +110,14 @@ class Monitor(BaseHTTPRequestHandler):
         ):
             return self.send_error(403)
         path = urlsplit(self.path).path
+        local = getattr(self.server, "local_only", False)
+        if local and self.headers.get("Host") != "127.0.0.1:8793":
+            return self.send_error(403)
         try:
             if path == "/":
                 body = (ROOT / "monitor.html").read_bytes()
+                if local:
+                    body = body.replace(b"<main>", b'<main class="local">', 1)
                 mime = "text/html; charset=utf-8"
             elif path == "/marine-chart":
                 chart = max((ROOT / "charts").glob("chart-*.json"), default=None)
@@ -197,6 +202,8 @@ class Monitor(BaseHTTPRequestHandler):
             self.send_error(503)
 
     def do_POST(self):
+        if getattr(self.server, "local_only", False):
+            return self.send_error(405)
         host = self.headers.get("Host", "").lower()
         if self.path not in ("/observation/start", "/observation/stop"):
             return self.send_error(405)
@@ -271,4 +278,10 @@ def serve():
 
 
 if __name__ == "__main__":
-    serve()
+    if sys.argv[1:] == ["--local-only"]:
+        # 8790 may be forwarded by the ship proxy. Never reuse it here.
+        with ThreadingHTTPServer(("127.0.0.1", 8793), Monitor) as local:
+            local.local_only = True
+            local.serve_forever()
+    else:
+        serve()

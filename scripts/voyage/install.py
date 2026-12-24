@@ -24,6 +24,12 @@ for name in sys.argv[1:]:
                 content = content.replace(
                     b'id="voyageControls"', b'id="voyageControls" data-voyage-lan', 1
                 )
+                if (
+                    Path.home() / "Library/LaunchAgents/local.occnet.monitor.plist"
+                ).is_file():
+                    content = content.replace(
+                        b'id="voyageMonitor"', b'id="voyageMonitor" data-installed', 1
+                    )
                 if (root / "replay-ui/serve.py").is_file():
                     content = content.replace(
                         b'id="voyageReplay"', b'id="voyageReplay" data-installed', 1
@@ -38,6 +44,7 @@ for name in sys.argv[1:]:
         "station",
         "dashboard",
         "lan",
+        "monitor",
         "radar",
         "positions",
         "journal",
@@ -45,12 +52,23 @@ for name in sys.argv[1:]:
         "observations",
     )
     label = "local.occnet." + name
-    program = root / (name + ".py")
+    program = root / ("lan.py" if name == "monitor" else name + ".py")
     shutil.copyfile(src / program.name, program)
-    if name in ("observations", "lan"):
+    if name in ("observations", "lan", "monitor"):
         for dep in ("journal.py", "observations.py"):
             if not (root / dep).exists():
                 shutil.copyfile(src / dep, root / dep)
+    if name == "monitor":
+        for filename in ("monitor.html", "preview.py", "chart.js"):
+            shutil.copyfile(src / filename, root / filename)
+        for filename in (
+            "maplibre-gl.js",
+            "maplibre-gl.css",
+            "map-style.json",
+            "viewer-code.txt",
+        ):
+            if not (root / filename).is_file():
+                raise SystemExit("Missing voyage asset: " + filename)
     if name == "lan":
         import secrets
 
@@ -79,6 +97,7 @@ for name in sys.argv[1:]:
             "-I",
             "-u",
             str(program),
+            *(["--local-only"] if name == "monitor" else []),
         ],
         "WorkingDirectory": str(root),
         "RunAtLoad": True,

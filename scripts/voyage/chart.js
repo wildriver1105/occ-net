@@ -74,7 +74,9 @@
    map=new maplibregl.Map({container:'map',style,center,zoom:12.7,maxZoom:18,minZoom:5,dragRotate:false,pitchWithRotate:false,attributionControl:false});
    map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
    map.addControl(new maplibregl.ScaleControl({unit:'metric'}),'bottom-left');
-   map.on('dragstart',()=>{follow=false;$('center').textContent='자선으로 이동'});
+   const release=()=>{follow=false;$('center').textContent='자선으로 이동'};
+   map.on('dragstart',release);
+   for(const e of ['pointerdown','wheel'])map.getCanvas().addEventListener(e,release,{capture:true,passive:true});
    $('center').onclick=()=>{follow=true;$('center').textContent='자선 추적 중';if(last?.own)map.easeTo({center:lonlat(last.own)})};
    map.on('load',()=>{
      marineLayers();
@@ -92,7 +94,10 @@
  function render(d){
    if(!map?.getSource('points'))return;
    const points=[];
-   if(d?.own && follow)map.setCenter(lonlat(d.own));
+   if(follow){
+     $('center').textContent=d?.own?'자선 추적 중':'GPS 대기';
+     if(d?.own&&!map.isMoving())map.setCenter(lonlat(d.own));
+   }
    for(const t of d?.targets||[]){
      const p=marker(t,t.cls==='AtoN'?'#ffd15d':'#51c2ff',5);
      p.properties.title=(t.name||t.cls||'AIS')+' · '+t.mmsi+' · '+Math.round(d.timestamp-t.posAt)+'초 전'+(t.distance_m!=null?' · '+(t.distance_m/1852).toFixed(2)+' NM':'')+(t.sogKn!=null?' · '+t.sogKn+' kn':'');
@@ -115,7 +120,17 @@
      }
      last=d;
      $('summary').textContent=(d.own?'선박 GPS '+d.own.lat.toFixed(5)+'°, '+d.own.lon.toFixed(5)+'°':'선박 GPS 대기')+' · '+(d.ais?'AIS '+d.targets.length+'개':'AIS 대기')+(d.delta_m!=null?' · 앱과 '+d.delta_m+' m 차이':'');
-     if(!map&&d.own)await start(lonlat(d.own));
+     if(!map){
+       if(d.own)await start(lonlat(d.own));
+       else {
+         // Use the stored chart extent only as the viewport. Never invent a fix.
+         const res=await fetch('/marine-chart',{signal:AbortSignal.timeout(4000)});
+         if(res.ok){
+           const {bounds:[w,s,e,n]}=await res.json();
+           await start([(w+e)/2,(s+n)/2]);
+         }else if(d.targets.length)await start(lonlat(d.targets[0]));
+       }
+     }
      render(d)
    }catch{last=null;$('summary').textContent='최신 위치 확인 불가 · 재시도 중';render(null)}
    setTimeout(update,2000)

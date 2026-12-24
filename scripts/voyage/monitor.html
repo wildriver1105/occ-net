@@ -23,12 +23,23 @@ section{border:1px solid #25404e;border-radius:16px;padding:20px;background:#102
 #saved{overflow-wrap:anywhere;font-size:14px}
 #saved div{padding:4px 0}
 #journal{margin-top:14px;font-size:14px}
+main.local{max-width:1650px}
+.local #buttons,.local #session small,.local #saved,.local #action{display:none}
+.local #session{padding:10px 18px}
+.local #session h2{margin:0;font-size:15px}
+.local h1{font-size:24px;margin-top:10px}
+.local #time{margin-bottom:10px}
+@media(min-width:1050px){
+.local .panels{display:grid;grid-template-columns:1.15fr 1fr;gap:14px}
+.local .panels section{min-width:0}
+.local #map{height:clamp(300px,26vw,450px)}
+}
 </style><main><header>OCC-NET <a href="/bev">선박 관측 화면 ↗</a></header><h1>항해 기록</h1><p id="time">기록 상태 확인 중</p>
 <section id="session"><h2 id="session-state" aria-live="polite">관측 상태 확인 중</h2>
 <div id="buttons"><button id="start" disabled>관측 시작</button><button id="stop" disabled>관측 정지</button></div>
 <small>정지하면 선박 Mac의 observations 폴더에 ZIP 한 개가 저장됩니다. 원본 수집은 계속됩니다.</small>
 <div id="action" role="alert" class="warn"></div><div id="saved"></div></section>
-<section id="live"><h2>RayNet 카메라</h2><div id="video-note">영상 연결 확인 중</div>
+<div class="panels"><section id="live"><h2>RayNet 카메라</h2><div id="video-note">영상 연결 확인 중</div>
 <div id="unlock" hidden><input id="key" type="password" placeholder="선박 Mac의 영상 코드" autocomplete="off"> <button id="view">영상 보기</button></div>
 <img id="stream" hidden alt="RayNet 실시간 영상"></section>
 <section id="chart"><div class="row" style="border:0;padding:0"><h2 style="margin:0">해도 · 선박 위치 · AIS</h2><button id="center">자선 추적 중</button></div>
@@ -39,7 +50,7 @@ section{border:1px solid #25404e;border-radius:16px;padding:20px;background:#102
 <label><input type="checkbox" id="soundings" checked> 수심(m)</label></div>
 <div id="map"></div><small id="khoa">해도 자료 확인 중</small>
 <small>초록 자선 · 보라 앱 GPS · 파랑 AIS · 노랑 항로표지 · 표적을 누르면 수신 시각과 거리를 확인할 수 있습니다.</small>
-<small>국립해양조사원 자료 · 수심은 조위 미보정 · 실험용 · © <a style="border:0;padding:0;font-size:inherit" href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 기여자 · Protomaps</small></section>
+<small>국립해양조사원 자료 · 수심은 조위 미보정 · 실험용 · © <a style="border:0;padding:0;font-size:inherit" href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 기여자 · Protomaps</small></section></div>
 <div class="grid"><section><h2>SeaTalk 게이트웨이</h2><div id="sea"></div></section><section><h2>카메라 녹화</h2><div id="cams"></div></section></div>
 <section id="metrics"><h2>실시간 계기</h2><div id="ins" class="grid"></div></section>
 <section id="journal"><h2>저장 파일 검증 · 한국 시각</h2><div id="checks"></div><small>시각은 Mac이 수신한 시점입니다. 검증은 약 5초마다 완료된 행을 다시 읽습니다.</small></section>
@@ -49,6 +60,10 @@ const el=id=>document.getElementById(id),fmt=n=>Number.isFinite(n)?n.toLocaleStr
 const row=(key,val,state='')=>'<div class="row"><span>'+key+'</span><b class="'+state+'">'+val+'</b></div>';
 const get=async url=>{let r=await fetch(url,{signal:AbortSignal.timeout(3000)});if(!r.ok)throw Error();return r.json()};
 const names={salon:'살롱 RTSP'},status={recording:'녹화 중',no_device:'장치 없음',connecting:'연결 중',error:'수신 오류 · 재시도',waiting:'연결 대기',stopped:'중지',permission_requested:'Mac 권한 허용 대기',permission_denied:'카메라 권한 필요',low_space:'디스크 공간 부족',stale:'갱신 중단',disconnected:'재연결 대기',timeout:'입력 시간 초과'};
+if(document.querySelector('main.local')){
+ document.querySelector('h1').textContent='실선 모니터 · 읽기 전용';
+ document.querySelector('header a').href='http://127.0.0.1:8787/';
+}
 let active=null,busy=false;
 const localTime=t=>new Date(t*1000).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
 function sessions(obj){

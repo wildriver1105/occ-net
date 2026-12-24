@@ -1685,6 +1685,11 @@ function setupVoyageControls() {
   const dialog = $("voyageConfirm"), accept = $("voyageAccept");
   controls.hidden = false;
   if (local) {
+    const monitor = $("voyageMonitor");
+    if (monitor?.hasAttribute("data-installed")) {
+      monitor.hidden = false;
+      monitor.onclick = () => window.open("http://127.0.0.1:8793/", "_blank", "noopener");
+    }
     const replay = $("voyageReplay");
     if (replay?.hasAttribute("data-installed")) {
       replay.hidden = false;
