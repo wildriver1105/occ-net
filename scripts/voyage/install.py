@@ -1,6 +1,10 @@
 """Install independent macOS launch agents without depending on the Desktop session."""
 
-import os, sys, shutil, plistlib, subprocess
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 root = Path.home() / "Library/Application Support/OCC-Net/voyage"
@@ -8,12 +12,40 @@ src = Path(__file__).resolve().parent
 os.umask(0o077)
 root.mkdir(parents=True, exist_ok=True)
 for name in sys.argv[1:]:
-    assert name in ("video", "station", "dashboard", "lan", "radar")
+    assert name in (
+        "video",
+        "station",
+        "dashboard",
+        "lan",
+        "radar",
+        "positions",
+        "journal",
+        "charts",
+        "observations",
+    )
     label = "local.occnet." + name
     program = root / (name + ".py")
     shutil.copyfile(src / program.name, program)
+    if name in ("observations", "lan"):
+        for dep in ("journal.py", "observations.py"):
+            if not (root / dep).exists():
+                shutil.copyfile(src / dep, root / dep)
     if name == "lan":
-        shutil.copyfile(src / "monitor.html", root / "monitor.html")
+        import secrets
+
+        for filename in ("monitor.html", "preview.py", "chart.js"):
+            shutil.copyfile(src / filename, root / filename)
+        assets = src.parents[2]
+        for filename in ("maplibre-gl.js", "maplibre-gl.css"):
+            shutil.copyfile(
+                assets / "osean/flutter/assets/nav3d" / filename, root / filename
+            )
+        shutil.copyfile(
+            assets / "Resonance/chartplotter/public/styles-base-local.json",
+            root / "map-style.json",
+        )
+        if not (root / "viewer-code.txt").exists():
+            (root / "viewer-code.txt").write_text(secrets.token_hex(8))
     if name == "video":
         shutil.copyfile(src / "onvif.py", root / "onvif.py")
     if name == "video" and not (root / "network-video-paused").exists():
@@ -41,13 +73,18 @@ for name in sys.argv[1:]:
     agent.write_bytes(plistlib.dumps(service))
     domain = f"gui/{os.getuid()}"
     job = domain + "/" + label
-    if subprocess.run(["launchctl", "print", job], capture_output=True).returncode == 0:
+    if (
+        subprocess.run(
+            ["launchctl", "print", job], check=False, capture_output=True
+        ).returncode
+        == 0
+    ):
         subprocess.run(["launchctl", "bootout", job], check=True)
         import time
 
         for _ in range(100):
             if subprocess.run(
-                ["launchctl", "print", job], capture_output=True
+                ["launchctl", "print", job], check=False, capture_output=True
             ).returncode:
                 break
             time.sleep(0.2)

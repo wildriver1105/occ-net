@@ -4,18 +4,20 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT), str(ROOT / "lib")]
-import onvif  # noqa: E402
+import onvif
 
 CONFIG = Path("/Users/Shared/boat_maintenance/data/camera.json")
 DATA = ROOT / "video"
@@ -132,7 +134,7 @@ def capture(name, cam):
 
             rtsp(name, cam, folder)
             note(name, "disconnected")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate stream failure, log type only
             note(
                 name,
                 "error",
@@ -180,14 +182,19 @@ def main():
                     found = []
                 try:
                     extra = onvif.discover()
-                except Exception:
+                except (OSError, ValueError, subprocess.SubprocessError):
                     extra = {}
-                seen = {c["src"] for c in found if c.get("online")}
+                seen = {
+                    c["src"]
+                    for c in found
+                    if c.get("online") and ipaddress.ip_address(c["src"]) in onvif.RAY
+                }
                 # Last successful camera in the local nav engine log. Only use
                 # its advertised RTSP URL after validating the ONVIF profile.
                 if not seen and not extra and time.monotonic() - last_probe > 25:
                     last_probe = time.monotonic()
                     extra["198.18.5.62"] = "198.18.5.62"
+                errors = 0
                 for ip, uid in extra.items():
                     if ip in seen:
                         continue
@@ -195,12 +202,20 @@ def main():
                         if (ip, uid) not in direct or time.monotonic() - direct[
                             ip, uid
                         ]["checked"] > 120:
+                            onvif.interface()
                             direct[ip, uid] = dict(
                                 onvif.camera(ip, uid), checked=time.monotonic()
                             )
                         found.append(direct[ip, uid])
-                    except Exception:
-                        continue
+                    except (
+                        ValueError,
+                        OSError,
+                        KeyError,
+                        AttributeError,
+                        ET.ParseError,
+                        subprocess.SubprocessError,
+                    ):
+                        errors += 1
                 ready = set()
                 for c in found:
                     addr = ipaddress.ip_address(c["src"])
@@ -228,8 +243,8 @@ def main():
                             target=capture, args=(name, settings[name])
                         )
                         workers[name].start()
-                note("discovery", "checked", found=len(ready))
-            except Exception as exc:
+                note("discovery", "checked", found=len(ready), errors=errors)
+            except Exception as exc:  # noqa: BLE001 - isolate stream failure, log type only
                 note("discovery", "waiting", reason=type(exc).__name__)
         STOP.wait(10)
 

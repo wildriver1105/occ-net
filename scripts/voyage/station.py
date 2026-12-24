@@ -71,13 +71,13 @@ def bridge():
                                 os.fsync(out.fileno())
                                 write(
                                     ROOT / "bridge.json",
-                                    dict(time=now, rows=n, status="recording"),
+                                    {"time": now, "rows": n, "status": "recording"},
                                 )
                                 last = now
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate stream failure, log type only
             write(
                 ROOT / "bridge.json",
-                dict(time=time.time(), status="waiting", error=type(exc).__name__),
+                {"time": time.time(), "status": "waiting", "error": type(exc).__name__},
             )
             DONE.wait(4)
 

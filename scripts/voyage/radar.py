@@ -4,11 +4,11 @@ import base64
 import ipaddress
 import json
 import os
-from pathlib import Path
 import shutil
 import socket
 import subprocess
 import time
+from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
@@ -66,15 +66,15 @@ def collect():
                         continue
                     f.write(
                         json.dumps(
-                            dict(
-                                timestamp=now,
-                                sequence=n,
-                                src=src,
-                                port=sport,
-                                group=addr,
-                                dst_port=port,
-                                payload_b64=base64.b64encode(data).decode(),
-                            ),
+                            {
+                                "timestamp": now,
+                                "sequence": n,
+                                "src": src,
+                                "port": sport,
+                                "group": addr,
+                                "dst_port": port,
+                                "payload_b64": base64.b64encode(data).decode(),
+                            },
                             separators=(",", ":"),
                         )
                         + "\n"
@@ -94,6 +94,6 @@ if __name__ == "__main__":
     while True:
         try:
             collect()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate stream failure, log type only
             status("waiting", reason=type(exc).__name__)
             time.sleep(5)

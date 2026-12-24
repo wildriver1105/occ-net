@@ -1,19 +1,24 @@
-"""Read-only LAN monitor. No command, credential, recording or camera endpoints."""
+"""LAN monitor and observation boundaries. No control of marine equipment."""
 
+import hmac
 import json
+import re
 import shutil
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.request import urlopen
-from urllib.parse import urlsplit
-import sys
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dashboard import ROOT, BACKEND, address  # noqa: E402
+import observations
+import preview
+from dashboard import BACKEND, ROOT, address
 
 PAGES = {
     "/bev": "/",
@@ -55,25 +60,47 @@ def report():
             )
             if k in entry
         }
-    return dict(
-        bridge=read(ROOT / "bridge.json"),
-        radar=read(ROOT / "radar.json"),
-        now=now,
-        free=round(shutil.disk_usage(ROOT).free / 1024**3, 1),
-        cams=cams,
-        discovery=read(ROOT / "discovery.json"),
-        enabled=(ROOT / "record-network-video").exists(),
-        archive=archive,
-        counts=collector.get("counts", {}),
-        status=collector.get("status"),
-        current=now - collector.get("updated", 0) < 10
+    return {
+        "observations": observations.status(),
+        "journal": read(ROOT / "journal.json"),
+        "bridge": read(ROOT / "bridge.json"),
+        "radar": read(ROOT / "radar.json"),
+        "now": now,
+        "free": round(shutil.disk_usage(ROOT).free / 1024**3, 1),
+        "cams": cams,
+        "discovery": read(ROOT / "discovery.json"),
+        "enabled": (ROOT / "record-network-video").exists(),
+        "archive": archive,
+        "counts": collector.get("counts", {}),
+        "status": collector.get("status"),
+        "current": now - collector.get("updated", 0) < 10
         and now - (archive.get("last_data") or 0) < 5,
-    )
+    }
 
 
 class Monitor(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def video(self, name):
+        code = (ROOT / "viewer-code.txt").read_bytes().strip()
+        if not code or not hmac.compare_digest(
+            self.headers.get("X-Viewer", "").encode(), code
+        ):
+            return self.send_error(403)
+        if not preview.latest(name):
+            return self.send_error(503)
+        channel = preview.CHANNELS.setdefault(name, preview.Channel(name))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.end_headers()
+        try:
+            for frame in channel.subscribe():
+                self.wfile.write(len(frame).to_bytes(4, "big") + frame)
+        except OSError:
+            pass
 
     def do_GET(self):
         if self.headers.get("Host", "").lower().split(":")[0] not in (
@@ -87,6 +114,43 @@ class Monitor(BaseHTTPRequestHandler):
             if path == "/":
                 body = (ROOT / "monitor.html").read_bytes()
                 mime = "text/html; charset=utf-8"
+            elif path == "/marine-chart":
+                chart = max((ROOT / "charts").glob("chart-*.json"), default=None)
+                if chart is None:
+                    return self.send_error(503)
+                if self.headers.get("If-None-Match") == '"' + chart.name + '"':
+                    self.send_response(304)
+                    self.end_headers()
+                    return
+                body = chart.read_bytes()
+                mime = "application/json"
+            elif path == "/positions":
+                data = read(ROOT / "positions.json")
+                if not -1 <= time.time() - data.get("timestamp", 0) < 6:
+                    return self.send_error(503)
+                body = json.dumps(data).encode()
+                mime = "application/json"
+            elif path in (
+                "/chart.js",
+                "/maplibre-gl.js",
+                "/maplibre-gl.css",
+                "/map-style.json",
+            ):
+                body = (ROOT / path[1:]).read_bytes()
+                mime = {
+                    ".css": "text/css",
+                    ".js": "application/javascript",
+                    ".json": "application/json",
+                }[Path(path).suffix]
+            elif re.fullmatch(
+                r"/api/basemap/(?:[0-9]{1,2}/[0-9]{1,6}/[0-9]{1,6}\.mvt|fonts/Noto%20Sans%20(?:Regular|Medium|Italic)/[0-9]+-[0-9]+\.pbf|sprites/light(?:@2x)?\.(?:png|json))",
+                path,
+            ):
+                with urlopen("http://127.0.0.1:8001" + path, timeout=4) as r:
+                    body = r.read()
+                    mime = r.headers["Content-Type"]
+            elif re.fullmatch(r"/live/ray-[a-f0-9]{10}", path):
+                return self.video(path[6:])
             elif path == "/recording":
                 body = json.dumps(report()).encode()
                 mime = "application/json"
@@ -108,21 +172,61 @@ class Monitor(BaseHTTPRequestHandler):
             else:
                 return self.send_error(404)
             self.send_response(200)
+            if path == "/marine-chart":
+                self.send_header("ETag", chr(34) + chart.name + chr(34))
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Cache-Control",
+                "private, max-age=86400"
+                if path.startswith("/api/basemap/")
+                else "no-store",
+            )
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
             self.end_headers()
             self.wfile.write(body)
+        except HTTPError as e:
+            self.send_error(e.code)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except OSError:
             self.send_error(503)
 
     def do_POST(self):
-        self.send_error(405)
+        host = self.headers.get("Host", "").lower()
+        if self.path not in ("/observation/start", "/observation/stop"):
+            return self.send_error(405)
+        if (
+            host not in ("occ-net.local", "occ-net.local:8787")
+            or self.headers.get("Origin") != "https://" + host
+            or self.headers.get("X-OCC-Observation") != "1"
+            or self.headers.get("Content-Type") != "application/json"
+            or "Transfer-Encoding" in self.headers
+        ):
+            return self.send_error(403)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 180:
+                return self.send_error(400)
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                return self.send_error(400)
+            obj = observations.mark(self.path.rsplit("/", 1)[-1], data.get("expected"))
+        except ValueError:
+            return self.send_error(409)
+        except OSError:
+            return self.send_error(503)
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class Secure(ThreadingHTTPServer):

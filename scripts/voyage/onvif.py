@@ -4,9 +4,10 @@ import ipaddress
 import socket
 import subprocess
 import time
-from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 import uuid
+from contextlib import suppress
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
@@ -18,12 +19,17 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def discover():
+def interface():
     iface = subprocess.check_output(
         ["/usr/sbin/ipconfig", "getifaddr", "en0"], text=True, stderr=subprocess.DEVNULL
     ).strip()
     if ipaddress.ip_address(iface) not in RAY:
-        return {}
+        raise ValueError("RayNet is offline")
+    return iface
+
+
+def discover():
+    iface = interface()
     probe = f"""<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
         xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
         xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery"
@@ -81,7 +87,7 @@ def camera(ip, uid):
     )
     if urlsplit(uri).hostname != ip or urlsplit(uri).scheme != "rtsp":
         raise ValueError()
-    try:
+    with suppress(OSError, ET.ParseError, ValueError):
         uid = (
             soap(
                 "device",
@@ -89,6 +95,4 @@ def camera(ip, uid):
             ).findtext(".//{*}SerialNumber")
             or uid
         )
-    except Exception:
-        pass
-    return dict(src=ip, stableId=uid, online=True, info=dict(rtsp=uri))
+    return {"src": ip, "stableId": uid, "online": True, "info": {"rtsp": uri}}

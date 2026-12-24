@@ -20,6 +20,7 @@ def address():
     for interface in ("en1", "en0"):
         r = subprocess.run(
             ["/usr/sbin/ipconfig", "getifaddr", interface],
+            check=False,
             capture_output=True,
             text=True,
         )
