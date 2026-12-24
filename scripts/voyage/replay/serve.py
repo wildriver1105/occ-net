@@ -23,6 +23,8 @@ def byte_range(header, size):
     if not match:
         raise ValueError()
     a, b = match.groups()
+    if not a and not b:
+        raise ValueError()
     start = int(a) if a else max(0, size - int(b))
     end = min(int(b), size - 1) if a and b else size - 1
     if start < 0 or end < start:
@@ -35,6 +37,7 @@ def files(folder):
     paths = {
         "/": HERE / "index.html",
         "/app.js": HERE / "app.js",
+        "/fusion.js": HERE / "fusion.js",
         "/avoidance.js": HERE / "avoidance.js",
         "/overlay.js": HERE / "overlay.js",
         "/style.css": HERE / "style.css",
@@ -47,6 +50,9 @@ def files(folder):
         "instruments.json.gz",
         "gps.json.gz",
         "ais.json.gz",
+        "echoes.json.gz",
+        "coast.json",
+        "water.bin.gz",
     ):
         paths["/" + name.removesuffix(".gz")] = folder / name
     for i, c in enumerate(m["clips"]):
@@ -56,6 +62,8 @@ def files(folder):
         paths[f"/chart/{i}.json"] = folder / f"chart-{i}.json.gz"
     for k in m["radar"]:
         paths[f"/radar/{k}.bin"] = folder / f"radar-{k}.bin.gz"
+    for file in (folder / "tiles").glob("*/*/*.mvt"):
+        paths["/api/basemap/" + file.relative_to(folder / "tiles").as_posix()] = file
     return paths
 
 
@@ -77,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global detector
+        if getattr(self.server, "offline", False):
+            return self.send_error(403)
         host = self.headers.get("Host")
         self.close_connection = True
         if (
@@ -125,7 +135,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         path = urlsplit(self.path).path
         try:
-            if re.fullmatch(TILES, path):
+            if (
+                not getattr(self.server, "offline", False)
+                and re.fullmatch(TILES, path)
+                and path not in self.server.assets
+            ):
                 with urlopen("http://127.0.0.1:8001" + path, timeout=5) as res:
                     data = res.read()
                     self.send_response(200)
@@ -165,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header(
                 "Cache-Control",
-                "private, max-age=1800" if file.suffix == ".gz" else "no-store",
+                "no-store",
             )
             self.send_header(
                 "Content-Security-Policy",

@@ -90,8 +90,6 @@ def scan(folder, weights):
             "-v",
             "error",
             "-nostdin",
-            "-hwaccel",
-            "videotoolbox",
             "-i",
             str(video),
             "-map",
@@ -122,7 +120,11 @@ def scan(folder, weights):
         tmp = dest.with_suffix(".part")
         tmp.write_text(
             json.dumps(
-                {"name": c["name"], "start": c["start"], "frames": rows},
+                {
+                    "name": c["name"],
+                    "start": c.get("metadataStart", c["start"]),
+                    "frames": rows,
+                },
                 separators=(",", ":"),
             )
         )

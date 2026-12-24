@@ -22,7 +22,7 @@ function button(container,text,onclick){
   const b=document.createElement('button');
   b.textContent=text;b.onclick=onclick;$(container).append(b);return b;
 }
-let data,gps,meters,ais,points,peak,overlap;
+let data,gps,meters,ais,echoes,coast,points,peak,overlap;
 let now=0,playing=false,speed=1,clip=-1,anchor=0,lastDraw=0;
 const which=t=>data.clips.findIndex(c=>c.start<=t&&t<c.end);
 const percent=t=>(t-data.start)/(data.end-data.start)*100+'%';
@@ -116,17 +116,18 @@ function setup(){
     band.style.width=percent(c.end-c.start+data.start);
     band.textContent='0'+(i+1);$('bands').append(band);
     const el=document.createElement('div');
-    el.textContent=c.name+' · '+kst(c.start)+' ~ '+kst(c.end)+' · 시작 후 '+c.offset.toFixed(3)+'초 · '+c.frames.toLocaleString()+'프레임 · timecode '+c.timecode;
+    el.textContent=c.name+' · 메타 '+kst(c.metadataStart??c.start)+' · 선회 보정 '+(c.alignment?.accepted?c.alignment.shift+'초 (상관 '+c.alignment.score+')':'미확인')+' · '+kst(c.start)+' ~ '+kst(c.end)+' · 시작 후 '+c.offset.toFixed(3)+'초 · '+c.frames.toLocaleString()+'프레임 · timecode '+c.timecode;
     $('meta').append(el);
   });
   for(const p of points){
     const bar=document.createElement('i');
     bar.style.left=percent(p.time);
-    bar.style.height=(2+21*p.error/Math.max(1,peak?.error||0))+'px';
+    bar.style.height=(2+21*p.error/Math.max(1,Math.max(0,...data.tracks.map(t=>t.peak||0))))+'px';
     $('bars').append(bar)
   }
   const [out,ret]=data.tracks;
-  if(!ret||!peak)return;
+  if(!ret?.n||!peak){$('summary').textContent='GPX 비교 구간 부족';}
+  if(ret?.n&&peak){
   const rush=ret.points.filter(p=>p.gap>0&&p.shipStep!=null).sort((a,b)=>b.jump/b.gap-a.jump/a.gap)[0];
   const gap=ret.points.reduce((a,b)=>(a.gap||0)>b.gap?a:b);
   $('summary').textContent='시간이 겹치는 출항 '+out.n+'점의 위치 차이 중앙값은 '+num(out.median)+'m, 복귀 '+ret.n+'점은 '+num(ret.median)+'m입니다. 복귀 최대 차이는 '+kst(peak.time)+'의 '+num(peak.error)+'m입니다. 이 지점과 선박 복귀 경로의 최단거리도 '+num(ret.minTrackDistance)+'m입니다.';
@@ -134,7 +135,8 @@ function setup(){
   button('events',kst(peak.time)+' · 최대 차이 '+num(peak.error)+'m',()=>focusPoint(peak));
   if(overlap)button('events',kst(overlap.time)+' · 영상 비교 '+num(overlap.error)+'m',()=>focusPoint(overlap));
   if(gap.i>1)button('events',kst(gap.time-gap.gap)+' · GPX '+Math.floor(gap.gap/60)+'분 '+gap.gap%60+'초 공백',()=>focusPoint(ret.points[gap.i-2]));
-  $('chartInfo').textContent='해도는 관측 당시 저장한 '+data.chartTimes.length+'개 자료를 차례로 사용합니다. 레이더는 선수 위 상대 반사 신호이고 거리 보정은 하지 않았습니다. 선박 UTC와 Mac 수신 시각의 차이 중앙값은 '+Math.round(data.latency*1000)+'ms입니다.';
+  }
+  $('chartInfo').textContent='GPS 송신원 '+data.gpsSource+' · 해도는 관측 당시 저장한 '+data.chartTimes.length+'개 자료를 차례로 사용합니다. 레이더는 Quantum 상태 보고의 레인지와 각 스포크의 거리 표본 수를 사용합니다. 설치 방향·안테나 오프셋은 실측 전입니다. 선박 UTC와 Mac 수신 시각의 차이 중앙값은 '+Math.round(data.latency*1000)+'ms입니다.';
   $('radarToggle').onclick=()=>{
     $('radar').hidden=!$('radar').hidden;
     $('radarToggle').setAttribute('aria-pressed',!$('radar').hidden);
@@ -157,7 +159,7 @@ function draw(){
   $('expand').hidden=clip<0;
   if(clip>=0){
     const c=data.clips[clip];
-    $('clipName').textContent='DJI 0'+(clip+1)+' · 1080p';
+    $('clipName').textContent='영상 '+(clip+1)+(video.videoHeight?' · '+video.videoHeight+'p':'');
     $('clipTime').textContent=duration(now-c.start).slice(3)+' / '+duration(c.end-c.start).slice(3);
   }else{
     $('clipName').textContent='센서 재생';$('clipTime').textContent='';
@@ -167,7 +169,8 @@ function draw(){
     $('next').hidden=!nc;
   }
   Array.from($('clips').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===clip));
-  const sync=now+(calibrations[clip]?.offset||0);
+  const frame=clip>=0?frameAt(now-data.clips[clip].start):null;
+  const sync=(frame?data.clips[clip].start+frame.t:now)+(calibrations[clip]?.offset||0);
   const row=meters[prior(meters,sync)];
   const vals=row&&sync-row[0]<1?row:[];
   const order=[1,2,3,4,5,6,8,9];
@@ -176,7 +179,7 @@ function draw(){
   const a=ais[prior(ais,sync)];
   const p=points[prior(points,sync+.0001,x=>x.time)];
   const fresh=p&&sync-p.time<8;
-  const targets=a&&sync-a[0]<5?a[1]:null;
+  const targets=a&&sync-a[0]<5?a[1].filter(p=>sync>=p[4]&&sync-p[4]<=30):null;
   $('aisCount').textContent='AIS '+(targets?targets.length:'—');
   $('diff').textContent=!ship||sync-ship[0]>2?'선박 GPS 공백':fresh?'GPX '+kst(p.time)+' · '+num(p.error)+' m':p?'GPX '+Math.floor(sync-p.time)+'초 전':'GPX 대기';
   const pos=ship&&sync-ship[0]<2?ship:null;
@@ -187,7 +190,8 @@ function draw(){
 function error(msg){$('fatal').hidden=false;$('fatal').textContent=msg}
 let map,follow=true,ready=false,chartIndex=-1,lastAIS,lastCenter=0;
 function autoFollow(enabled){
-  if(map)map.stop();
+  // Never stop MapLibre from its own drag handler. It cancels pointer capture.
+  if(enabled&&map)map.stop();
   follow=enabled;
   if(!enabled)$('zoomRoute').setAttribute('aria-pressed','false');
   $('follow').setAttribute('aria-pressed',enabled);
@@ -263,15 +267,28 @@ function updateOwn(ship,vals){
   if(!attached)ownMarker.addTo(map);
 }
 async function setupMap(){
-  const style=await get('/map-style.json');
+  let style;
+  if(data.portable){
+    style={version:8,sources:{ocean:{type:'geojson',data:await get('/water.geojson')}},
+      layers:[{id:'earth',type:'background',paint:{'background-color':'#a4d6a2'}},
+        {id:'water',type:'fill',source:'ocean',paint:{'fill-color':'#82dbe5'}}]};
+  }else{
+  style=await get('/map-style.json');
   delete style.sources.seamark;
   style.layers=style.layers.filter(l=>l.source!=='seamark');
   style.sources.basemap.tiles=style.sources.basemap.tiles.map(t=>location.origin+t);
   for(const k of ['glyphs','sprite'])style[k]=location.origin+style[k];
+  }
   map=new maplibregl.Map({container:'map',center:shipXY(gps[Math.max(0,prior(gps,now))]),style,zoom:13.1,attributionControl:false,dragRotate:false,pitchWithRotate:false});
   map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
   map.addControl(new maplibregl.ScaleControl({unit:'metric',maxWidth:86}),'bottom-right');
-  map.on('dragstart',()=>autoFollow(false));
+  // Suspend centering before MapLibre sees movement, including a long press.
+  const surface=map.getCanvasContainer();
+  const releaseFollow=()=>{if(follow)autoFollow(false)};
+  surface.addEventListener('pointerdown',releaseFollow,{capture:true,passive:true});
+  surface.addEventListener('wheel',releaseFollow,{capture:true,passive:true});
+  map.on('dragstart',releaseFollow);
+  map.on('movestart',e=>{if(e.originalEvent)releaseFollow()});
   $('fit').onclick=whole;
   $('follow').onclick=()=>{autoFollow(true);$('zoomRoute').setAttribute('aria-pressed','false');map.setZoom(13.4);draw()};
   $('zoomRoute').onclick=()=>{
@@ -286,7 +303,8 @@ async function setupMap(){
     map.addLayer({id:'area',type:'fill',source:'chart',filter:['==','$type','Polygon'],paint:{'fill-color':ink,'fill-opacity':.19}});
     map.addLayer({id:'edge',type:'line',source:'chart',filter:['in','$type','Polygon','LineString'],paint:{'line-color':ink,'line-width':1.3,'line-dasharray':[3,2]}});
     map.addLayer({id:'beacon',type:'circle',source:'chart',filter:['==','kind','mark'],minzoom:11.5,paint:{'circle-color':ink,'circle-radius':3,'circle-stroke-width':.8,'circle-stroke-color':'#fff'}});
-    map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:12.4,layout:{'text-field':['get','depth'],'text-font':['Noto Sans Medium'],'text-size':11,'text-padding':10},paint:{'text-color':'#164563','text-halo-color':'#f4fafa','text-halo-width':1.5}});
+    if(data.portable)map.addLayer({id:'depth',type:'circle',source:'chart',filter:['==','kind','depth'],minzoom:13,paint:{'circle-radius':1.3,'circle-color':'#1a6287'}});
+    else map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:12.4,layout:{'text-field':['get','depth'],'text-font':['Noto Sans Medium'],'text-size':11,'text-padding':10},paint:{'text-color':'#164563','text-halo-color':'#f4fafa','text-halo-width':1.5}});
     const trail=gps.filter((p,i)=>i%9===0||i===gps.length-1).map(shipXY);
     source('track',[line(trail)]);
     map.addLayer({id:'border',source:'track',type:'line',paint:{'line-color':'#064956','line-width':5.5}});
@@ -301,6 +319,11 @@ async function setupMap(){
     source('raw',points.map(p=>point([p.lon,p.lat],{time:p.time})));
     circle('raw','#ffac51',4.5);
     source('current',[]);circle('current','#ff7f23',8);
+    source('motion',[]);
+    layer('motion','line',{'line-color':['get','color'],'line-width':2.4,'line-dasharray':[3,2]});
+    source('echo',[]);
+    layer('echo','circle',{'circle-color':'#ff9442','circle-stroke-color':'#492920','circle-stroke-width':1,'circle-radius':3});
+    map.setLayerZoomRange('echo',13,24);
     source('bypass',[]);
     layer('bypass','line',{'line-color':'#ff2695','line-width':4});
     source('contacts',[]);
@@ -320,7 +343,7 @@ async function setupMap(){
     ready=true;
     if(location.hash==='#detour'&&$('zoomRoute').getAttribute('aria-pressed')!=='true')$('zoomRoute').click();
     if(location.hash==='#compare'&&now===overlap?.time)focusPoint(overlap);
-    if(location.hash==='#peak'&&now===peak.time)focusPoint(peak);
+    if(location.hash==='#peak'&&now===peak?.time)focusPoint(peak);
     draw();
   });
 }
@@ -353,7 +376,7 @@ function renderMap(ship,targets,p,sync,vals){
     map.getSource('ais').setData(fc((targets||[]).map(aisFeature)));
   }
   updateOwn(ship,vals);
-  if(ship&&follow&&Math.abs(lastCenter-now)>.5){
+  if(ship&&follow&&!map.isMoving()&&Math.abs(lastCenter-now)>.5){
     lastCenter=now;
     const center=shipXY(ship);
     if($('zoomRoute').getAttribute('aria-pressed')==='true'&&Number.isFinite(vals[3])&&Number.isFinite(vals[12])){
@@ -416,30 +439,68 @@ function drawRadar(sync=now+(calibrations[clip]?.offset||0)){
   for(let i=1;i<=3;i++){ctx.beginPath();ctx.arc(cx,cx,(cx-3)*i/3,0,Math.PI*2);ctx.stroke()}
   const a=2*Math.PI*last[1]/n;
   ctx.strokeStyle='#9df5cd';ctx.beginPath();ctx.moveTo(cx,cx);ctx.lineTo(cx+cx*Math.sin(a),cx-cx*Math.cos(a));ctx.stroke();
-  $('radarNote').textContent='레이더 · 선수 위';
+  const scan=Fusion.recent(echoes,sync,3.5);
+  $('radarNote').textContent=scan?'선수 위 · '+Math.round(scan[1]*scan[2])+' m':'거리 미확인';
 }
 async function init(){
-  [data,gps,meters,ais]=await Promise.all(['session','gps','instruments','ais'].map(k=>get('/'+k+'.json'+(k==='ais'?'?v=2':''))));
+  [data,gps,meters,ais,echoes]=await Promise.all(['session','gps','instruments','ais','echoes'].map(k=>get('/'+k+'.json'+(k==='ais'?'?v=2':''))));
+  const meta=await get('/coast.json'),water=await fetch('/water.bin');
+  coast=Fusion.shore(meta,new Uint8Array(await water.arrayBuffer()));
   points=data.tracks.flatMap(t=>t.points).filter(p=>p.error!=null).sort((a,b)=>a.time-b.time);
   const ordered=[...points].sort((a,b)=>b.error-a.error);
-  peak=ordered[0];overlap=ordered.find(p=>which(p.time)>=0);
+  peak=ordered.find(p=>data.tracks[1]?.points.includes(p))||ordered[0];overlap=ordered.find(p=>which(p.time)>=0);
   setup();
   setupExperiment();
-  window.addEventListener('hashchange',()=>{
-    if(location.hash==='#peak')focusPoint(peak);
-    if(location.hash==='#compare'&&overlap)focusPoint(overlap);
-    if(location.hash==='#detour'){seek(data.clips[0].start+810);reviewNext(true)}
-    if(location.hash==='#fsd'){seek(data.clips[2].start+1);$('engine').value='live';setPlaying(true)}
-    if(location.hash==='#hit'){seek(data.clips[2].start);reviewNext()}
-    if(location.hash==='#start'){setPlaying(false);seek(data.start)}
-  });
-  const hash=location.hash;
-  const start=hash==='#detour'?data.clips[0].start+810:['#fsd','#hit'].includes(hash)?data.clips[2].start+1:hash==='#start'?data.start:hash==='#peak'?peak.time:hash==='#compare'&&overlap?overlap.time:data.clips[0].start;
-  seek(start);
+  if(data.portable)$('engine').querySelector('[value=live]').disabled=true;
+  if(!data.portable&&location.port==='8791'){
+    $('monitor').hidden=false;
+    $('monitor').onclick=()=>window.open('http://127.0.0.1:8793/','_blank','noopener');
+  }
+  const jump=()=>{
+    const hash=location.hash;
+    const main=data.clips.find(c=>Fusion.leg(data,c)===1)||data.clips[0];
+    setPlaying(false);
+    if(/^#frame=\d+,\d+(?:\.\d+)?$/.test(hash)){
+      const [i,pts]=hash.slice(7).split(',').map(Number);
+      const c=data.clips[i];
+      if(c&&pts<c.end-c.start){$('engine').value='saved';seek(c.start+pts);loadSaved(i);return}
+    }
+    if(hash==='#peak'&&peak)return focusPoint(peak);
+    if(hash==='#compare'&&overlap)return focusPoint(overlap);
+    if(hash==='#start')return seek(data.start);
+    if(hash==='#detour'||hash==='#match'){
+      seek(data.clips[0].start);
+      return reviewNext(hash==='#detour',true,hash==='#match');
+    }
+    if(hash==='#hit'){seek(main.start);return reviewNext()}
+    if(hash==='#fsd'&&!data.portable)$('engine').value='live';
+    seek(hash==='#fsd'?main.start:data.clips[0].start);
+    setPlaying(true);
+  };
+  window.addEventListener('hashchange',jump);
+  jump();
   setupMap().catch(()=>error('지도 초기화에 실패했습니다. 영상과 계기 재생은 가능합니다.'));
-  if(hash==='#hit')reviewNext();
-  if(hash==='#detour')reviewNext(true);
-  if(!['#peak','#compare','#start','#hit','#detour'].includes(hash))setPlaying(true);
   requestAnimationFrame(loop);
 }
 init().catch(e=>error('기록을 열 수 없습니다. '+e.message));
+
+function renderSensors(pos,s){
+  const nearest=s.ais[0],radar=s.radar[0];
+  $('scan').textContent=s.radarAge==null?'레이더 공백':'레이더 '+s.radar.length+' · '+num(s.spacing,1)+'m/칸'+(radar?' · 최근접 '+num(radar.distance,0)+'m':'');
+  $('forecast').textContent=nearest?'AIS 최근접 '+num(nearest.distance,0)+'m'+(Number.isFinite(nearest.cpa)?' · 60초 내 최소 '+num(nearest.cpa,0)+'m':''):'최신 AIS 없음';
+  $('sea').textContent=pos?(coast(pos).water(0,0)?'지도 수면 확인':'수면 미확인'):'위치 공백';
+  if(!ready)return;
+  const toLL=([x,y])=>[pos[2]+x/(111195*Math.cos(pos[1]*rad)),pos[1]+y/111195];
+  const tracks=[],echo=[];
+  if(pos&&$('pred').checked){
+    for(const o of [...s.ais,...s.radar]){
+      if(o.source.startsWith('RADAR'))echo.push(point(toLL(o.center)));
+      if(!o.velocity||Math.hypot(...o.velocity)<.2)continue;
+      const end=F.advance(o.center,o.velocity,o.horizon);
+      tracks.push(line([toLL(o.center),toLL(end)],{color:o.source==='AIS'?'#2251b4':'#d4581b'}));
+    }
+  }
+  map.getSource('motion').setData(fc(tracks));
+  map.getSource('echo').setData(fc(echo));
+}
+$('pred').onchange=()=>draw();

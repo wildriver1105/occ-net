@@ -3,13 +3,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OCC-Net · 항해 재생</title>
 <link rel="icon" href="data:,"><link rel="stylesheet" href="/maplibre-gl.css"><link rel="stylesheet" href="/style.css">
-<script src="/maplibre-gl.js" defer></script><script src="/avoidance.js" defer></script><script src="/overlay.js" defer></script><script src="/app.js" defer></script>
+<script src="/maplibre-gl.js" defer></script><script src="/fusion.js" defer></script><script src="/avoidance.js" defer></script><script src="/overlay.js" defer></script><script src="/app.js" defer></script>
 </head>
 <body>
 <header><div class="wrap row">
 <svg width="34" height="34" viewBox="0 0 40 40" aria-hidden="true"><path fill="#54e0cd" d="M20 2 3 28l17-4zM23 8v16l14 4zM2 31h36l-7 5H10z"/></svg>
 <strong class="brand">OCC<span>NET</span></strong><h1>항해 재생</h1><span class="pill">FSD 실험 · 제어 없음</span>
-<span class="grow"></span><span id="date"></span><time id="clock">--:--:--</time><small>KST</small>
+<span class="grow"></span><button id="monitor" hidden>RayNet 실시간 ↗</button><span id="date"></span><time id="clock">--:--:--</time><small>KST</small>
 </div></header>
 <main class="wrap">
 <div id="fatal" role="alert" hidden></div>
@@ -37,22 +37,24 @@
 </section>
 </div>
 <section class="experiment">
+<div class="row fusion"><strong>센서 결합</strong><span id="scan"></span><span id="forecast"></span><span id="sea"></span>
+<span class="grow"></span><label><input type="checkbox" id="pred" checked> 예상 이동선</label><button id="match">다음 결합</button></div>
 <div class="row corridor">
 <label class="pink"><input id="corridor" type="checkbox" checked> 기주 · 선폭 띠</label>
 <span id="avoidNote"></span><span class="grow"></span><span id="rangeNote"></span>
 <button id="example">우회 예시</button><button id="nextAvoid">다음 우회 후보</button>
 </div>
 <div class="row controls"><strong>인식 · 경로 투영</strong>
-<select id="engine" aria-label="물체 인식 방식"><option value="live">실시간 추론</option><option value="saved">저장된 추론</option><option value="off">인식 끔</option></select>
+<select id="engine" aria-label="물체 인식 방식"><option value="live">실시간 추론</option><option value="saved" selected>저장된 추론</option><option value="off">인식 끔</option></select>
 <label><input id="pathOn" type="checkbox" checked> 시험선</label>
 <label><input id="rawRoute" type="checkbox"> 복귀 원본 경로</label>
 <label><input id="coast" type="checkbox"> 해안·선체</label>
 <button id="sample">물체 후보 장면</button><button id="turn">변침 장면</button><button id="review">다음 겹침</button>
 <span class="grow"></span><span id="check"></span></div>
 <details><summary>시험 경로와 카메라 보정 · 추정값 사용 중</summary>
-<p>기본 시험선은 실제 항적을 계획 경로로 재사용합니다. 영상 1은 출항 GPX, 영상 2·3은 복귀 GPX입니다. 복귀 때 선박과 25m 넘게 차이 나는 지점은 선박 GPS로 대체했습니다. 그 앞뒤와 60초 초과 공백, 복귀 기록 시작 전은 AR200 위치를 5초마다 넣었습니다. 이는 실험용 기준이며 독립적인 항로 예측 성능 평가에는 쓸 수 없습니다.</p>
-<p>‘복귀 원본 경로’는 보완하지 않은 31점을 잇습니다. 경로에서 150m 넘게 벗어나면 영상 투영을 중지합니다. 계획 GPX를 불러오면 선택한 구간에만 경유지 순서대로 적용합니다.</p>
-<div class="row controls"><select id="leg" aria-label="계획 경로 적용 구간"><option value="0">출항 · 영상 1</option><option value="1">복귀 · 영상 2, 3</option></select><label>계획 GPX <input id="plan" type="file" accept=".gpx"></label><button id="resetPlan">시험 경로 복원</button><span id="planInfo"></span></div>
+<p>기본 시험선은 실제 항적을 계획 경로로 재사용합니다. 촬영 중간 시각과 가장 가까운 GPX 구간을 선택합니다. 복귀 때 선박과 25m 넘게 차이 나는 지점은 선박 GPS로 대체했습니다. 그 앞뒤와 60초 초과 공백, 복귀 기록 시작 전은 AR200 위치를 5초마다 넣었습니다. 이는 실험용 기준이며 독립적인 항로 예측 성능 평가에는 쓸 수 없습니다.</p>
+<p>‘복귀 원본 경로’는 오씨안의 원본 항적점을 잇습니다. 경로에서 150m 넘게 벗어나면 영상 투영을 중지합니다. 계획 GPX를 불러오면 선택한 구간에만 경유지 순서대로 적용합니다.</p>
+<div class="row controls"><select id="leg" aria-label="계획 경로 적용 구간"><option value="0">출항 경로</option><option value="1">복귀 경로</option></select><label>계획 GPX <input id="plan" type="file" accept=".gpx"></label><button id="resetPlan">시험 경로 복원</button><span id="planInfo"></span></div>
 <div class="row controls" id="tune">
 <label>선폭 m <input id="beam" type="number" min="1" max="15" step="0.1" value="3.6"></label>
 <label>좌우 여유 m <input id="extra" type="number" min="0.5" max="15" step="0.1" value="1.5"></label>
@@ -61,12 +63,12 @@
 <label>가로 화각 ° <input id="fov" type="number" min="30" max="140" value="80"></label>
 <label>수평선 Y % <input id="horizon" type="number" min="10" max="90" value="57"></label>
 <label><input id="autoY" type="checkbox" checked> 해안 하단으로 Y 추정</label>
-<label>영상 시각 보정 초 <input id="offset" type="number" min="-1800" max="1800" step="0.1" value="0"></label>
+<label>추가 시각 보정 초 <input id="offset" type="number" min="-1800" max="1800" step="0.1" value="0"></label>
 </div>
-<p>선폭과 여유는 세 영상에 공통인 예시값입니다. 카메라 보정은 현재 영상에만 적용됩니다. 양의 좌우각은 우현, 양의 시간 보정은 같은 프레임에 더 늦은 센서 기록을 사용합니다. 기기 시계 차이, GPS 안테나와 렌즈 사이 거리, 짐벌 회전, 렌즈 왜곡과 기울기는 검증되지 않았습니다. 자동 Y는 해안 후보가 없을 때 수동값을 씁니다.</p>
+<p>선폭과 여유는 모든 영상에 공통인 예시값입니다. 카메라 보정은 현재 영상에만 적용됩니다. 양의 좌우각은 우현, 양의 시간 보정은 같은 프레임에 더 늦은 센서 기록을 사용합니다. 기기 시계 차이, GPS 안테나와 렌즈 사이 거리, 짐벌 회전, 렌즈 왜곡과 기울기는 검증되지 않았습니다. 자동 Y는 해안 후보가 없을 때 수동값을 씁니다.</p>
 <p>분홍색 띠는 기주 시 선폭, 흰 점선은 추가 여유입니다. 단안 거리 추정은 검출 상자 아래쪽을 수면과 닿는 지점으로 가정합니다. ±4px는 접점 위치 변화에 따른 민감도이며 실제 오차 범위는 더 클 수 있습니다. 물체가 수평선에 너무 가깝거나 화면 밖으로 잘리면 거리를 표시하지 않습니다.</p>
-<p>우회 후보는 현재 프레임의 정지 물체 가정으로 계산합니다. 선수 앞의 가려진 수면, 물체의 이동, 수심·해도·AIS·레이더 및 실제 선회 성능은 우회 계산에 반영되지 않습니다. 자동 조타와 연결되지 않습니다. ‘다음 우회 후보’는 현재 영상에서 저장된 추론을 검색합니다. 물결이나 반사광을 물체로 잘못 검출할 수 있습니다. 한 프레임의 우회 후보는 연속 추적 결과가 아닙니다.</p>
-<p>파란 선은 현재 선수방위에서 시험 경로의 앞쪽 지점까지 곡선으로 연결한 뒤 경로를 따릅니다. 가장 가까운 선분을 기준으로 삼아 교차점에서는 잘못된 구간이 선택될 수 있습니다. 수심, 육지와 가림은 반영하지 않습니다. 빨강은 화면상 물체 후보와 선의 겹침이며 실제 충돌이나 회피 판단을 뜻하지 않습니다. 미검출과 오인식이 가능합니다. 저장된 추론은 30프레임 간격입니다.</p></details></section>
+<p>주황은 반복 레이더 반사, 파랑은 AIS 선박입니다. 이동선은 AIS 최대 60초, 속도가 추정된 레이더 반사는 최대 15초입니다. 속도가 없으면 마지막 위치를 검사합니다. 지도의 수면 영역은 수심과 통항 가능성을 보증하지 않습니다. 선회 성능과 장비 설치 오차는 미검증입니다. 자동 조타와 연결되지 않습니다. ‘다음 우회 후보’는 현재 영상에서 저장된 추론을 검색합니다. 물결이나 반사광을 물체로 잘못 검출할 수 있습니다. 한 프레임의 우회 후보는 연속 추적 결과가 아닙니다.</p>
+<p>파란 선은 현재 선수방위에서 시험 경로의 앞쪽 지점까지 곡선으로 연결한 뒤 경로를 따릅니다. 가장 가까운 선분을 기준으로 삼아 교차점에서는 잘못된 구간이 선택될 수 있습니다. 수심은 경로 계산에 반영하지 않습니다. 빨강은 화면상 물체 후보와 선의 겹침이며 실제 충돌이나 회피 판단을 뜻하지 않습니다. 미검출과 오인식이 가능합니다. 저장된 추론은 30프레임 간격입니다.</p></details></section>
 <div id="metrics"></div>
 <section class="timeline">
 <div class="row tools">
@@ -88,9 +90,9 @@
 <div id="events" class="row"></div>
 <div class="row controls"><label><input id="raw" type="checkbox" checked> 오씨안 원본 지점</label><label><input id="track" type="checkbox" checked> 선박 이동선</label><label><input id="chart" type="checkbox" checked> 해도 객체</label><label><input id="targets" type="checkbox" checked> AIS</label><label><input id="skip" type="checkbox"> 영상 공백 건너뛰기</label></div>
 <details><summary>시각 기준과 영상별 동기화</summary>
-<p>영상 첫 프레임은 MP4의 creation_time에 맞추고 이후 프레임은 영상의 표시 시각을 따릅니다. 원본 timecode는 별도 시간축입니다. 카메라의 실제 시계 오차는 별도 검증이 필요합니다.</p>
+<p>MP4의 creation_time과 프레임 PTS를 기준으로 배경 회전과 선수방위 변화의 상관을 비교해 영상별 시계 오차를 추정합니다. 청록색 괄호는 계획선이 향하는 지도상 수면 구간입니다. 영상 속 산의 깊이를 직접 측정한 결과는 아닙니다. 원본 timecode는 별도 시간축입니다. 카메라의 실제 시계 오차는 별도 검증이 필요합니다.</p>
 <div id="meta"></div>
-<p>선박 GPS는 AR200(205)의 Mac 수신 시각, 오씨안은 GPX 측정 시각입니다. 영상이 없는 구간에는 계기와 해도만 재생됩니다. 각 GPX 지점은 0.75초 이내 가장 가까운 선박 위치와 비교했습니다. GPX 점 사이를 보간하지 않습니다. 지도에서 점을 선택하면 해당 시각으로 이동합니다.</p>
+<p>선박 GPS는 관측 컴퓨터의 수신 시각, 오씨안은 GPX 측정 시각입니다. 영상이 없는 구간에는 계기와 해도만 재생됩니다. 각 GPX 지점은 0.75초 이내 가장 가까운 선박 위치와 비교했습니다. GPX 점 사이를 보간하지 않습니다. 지도에서 점을 선택하면 해당 시각으로 이동합니다.</p>
 <p id="chartInfo"></p></details>
 </section>
 <footer>저장 기록 재생 전용 · 실제 항해 및 장비 제어와 분리됨 · 지도 © OpenStreetMap 기여자 · Protomaps · 국립해양조사원 자료</footer>

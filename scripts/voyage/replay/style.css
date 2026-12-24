@@ -19,3 +19,4 @@ main{padding:16px 0}.decks{display:grid;grid-template-columns:1.22fr 1fr;gap:14p
 #rangeNote{color:var(--soft);font-size:13px}#avoidNote{font-weight:700}
 
 .geo .cap{flex-wrap:wrap}.ownMarker{pointer-events:none!important}.corridor{gap:7px 10px}.corridor #rangeNote{font-size:12px}
+.fusion{flex-wrap:wrap;color:#b5cdda;font-size:13px;gap:6px 14px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:8px}.fusion strong,#match{color:var(--mint)}

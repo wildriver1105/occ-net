@@ -24,6 +24,7 @@ for name in [
     "serve.py",
     "app.js",
     "overlay.js",
+    "fusion.js",
     "avoidance.js",
     "vision.py",
 ]:

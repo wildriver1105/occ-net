@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -51,7 +51,11 @@ def export(dataset, folder):
         w.writerow(
             [
                 "파일",
-                "촬영 시작 UTC",
+                "원본 메타데이터 UTC",
+                "영상 정렬 시작 KST",
+                "적용 보정 초",
+                "회전 상관계수",
+                "원본 SHA-256",
                 "관측 시작 이후 초",
                 "영상 길이 초",
                 "원본 timecode",
@@ -64,6 +68,12 @@ def export(dataset, folder):
                 [
                     c["name"],
                     c["creation"],
+                    datetime.fromtimestamp(
+                        c["start"], timezone(timedelta(hours=9))
+                    ).isoformat(),
+                    round(c["start"] - c.get("metadataStart", c["start"]), 3),
+                    (c.get("alignment") or {}).get("score"),
+                    data.get("inputs", {}).get(c["name"]),
                     c["offset"],
                     round(c["end"] - c["start"], 6),
                     c["timecode"],

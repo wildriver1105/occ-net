@@ -1,6 +1,6 @@
 'use strict';
 // Monocular replay only. Coordinates are metres east and north from the camera.
-// Unseen water is unknown. Contact envelopes are static in each frame.
+const fusion=typeof module==='undefined'?Fusion:require('./fusion.js');
 const Avoidance=(()=>{
   const rad=Math.PI/180;
   const norm=([x,y])=>Math.hypot(x,y);
@@ -51,7 +51,7 @@ const Avoidance=(()=>{
     });
   }
   // Cover the entire segment by adding half its length at the midpoint.
-  function swept(points,objects,pad,quick=false){
+  function swept(points,objects,pad,quick=false,speed=null){
     const hits=new Set();
     let start=Infinity,end=0,margin=Infinity,s=0;
     for(let i=0;i<points.length;i++){
@@ -59,7 +59,16 @@ const Avoidance=(()=>{
       const step=Math.hypot(q[0]-p[0],q[1]-p[1]);
       const mid=[(p[0]+q[0])/2,(p[1]+q[1])/2];
       for(const obj of objects){
-        const gap=axisDistance(mid,obj)-obj.radius-pad-step/2;
+        let relative=mid,uncertainty=0;
+        if(obj.velocity&&speed>.25){
+          const dt=(s+step/2)/speed;
+          const tau=Math.min(dt,obj.horizon);
+          // Cover target motion over the whole segment. After the forecast
+          // horizon keep the last predicted contact, without extrapolating forever.
+          relative=fusion.advance(mid,obj.velocity,-tau);
+          uncertainty=norm(obj.velocity)*step/(2*speed)+tau*(obj.source.includes('AIS')?.15:.45);
+        }
+        const gap=axisDistance(relative,obj)-obj.radius-pad-step/2-uncertainty;
         margin=Math.min(margin,gap);
         if(gap<=0){
           if(quick)return null;
@@ -86,12 +95,15 @@ const Avoidance=(()=>{
     const {beam=3.6,extra=1.5,priorSide=0,visible=()=>true,unknownConflict=false}=options;
     const pad=beam/2+extra;
     const objects=boxes.map(b=>measure(b,heading,cal,y0)).filter(Boolean);
-    const out={objects,pad,hits:new Set(),choice:null,reason:''};
+    const all=fusion.combine(objects,options.sensors);
+    const speed=options.sensors?.speed;
+    const out={objects,all,pad,hits:new Set(),choice:null,reason:''};
     if(!path||!Number.isFinite(heading)){out.reason='계획선 대기';return out}
     const track=stations(path.local).filter(p=>p.s<=180);
     const base=shift(track,0);
-    const blocked=swept(base,objects,pad);
+    const blocked=swept(base,all,pad,false,speed);
     out.hits=blocked.hits;
+    if(blocked.hits.size&&options.sensors&&!(speed>.25)){out.reason='자선 속도 미확인';return out}
     if(unknownConflict){out.reason='경로상 거리 미정';return out}
     if(!blocked.hits.size){out.reason='추정 범위 내 간섭 미검출';return out}
     if(blocked.start<9||track.at(-1).s-blocked.end<10){out.reason='우회·복귀 공간 부족';return out}
@@ -102,7 +114,7 @@ const Avoidance=(()=>{
       for(const side of [-1,1]){
         const finish=Math.min(track.at(-1).s,blocked.end+after);
         const pts=shift(track,s=>side*width*smooth((s-blocked.start+before)/before)*smooth((finish-s)/after));
-        const test=swept(pts,objects,pad,true);
+        const test=swept(pts,all,pad,true,speed);
         if(!test)continue;
         const local=pts.slice(0,track.findIndex(p=>p.s>=finish)+1);
         if(local.length<2||!curvatureOK(local)||!visible(local,pad))continue;

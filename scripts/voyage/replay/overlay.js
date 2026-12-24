@@ -1,5 +1,6 @@
 'use strict';
 // Only the fixed reference and the current ship fix enter this calculation.
+const F=typeof module==='undefined'?Fusion:require('./fusion.js');
 const rad=Math.PI/180;
 function trialPath(ship,ref,heading){
   if(!ship||!Number.isFinite(heading)||ref.length<2)return null;
@@ -83,7 +84,7 @@ function returnReference(session,positions){
   const points=session.tracks[1]?.points||[];
   if(!points.length)return [];
   const merged=[];
-  const start=Math.min(session.clips[1].start,points[0].time);
+  const start=Math.min(...session.clips.filter(c=>F.leg(session,c)===1).map(c=>c.start),points[0].time);
   let cursor=0,prev=start,wasBad=true;
   function fix(t,source){
     while(cursor+1<positions.length&&positions[cursor+1][0]<=t)cursor++;
@@ -104,7 +105,7 @@ function returnReference(session,positions){
 }
 const xy=p=>[p.lon,p.lat];
 function reference(i){
-  return plans[i>0?1:0]?.points||(i>0?($('rawRoute').checked?rawReturn:back):base);
+  return plans[F.leg(data,data.clips[i])]?.points||(F.leg(data,data.clips[i])?($('rawRoute').checked?rawReturn:back):base);
 }
 
 const calibrations=[],cache=[],fields=['yaw','height','fov','horizon','offset'];
@@ -121,7 +122,7 @@ function loadSaved(i){
   if(cache[i])return;
   cache[i]=[];
   get('/vision-'+i+'.json').then(r=>{
-    if(data.clips[i].name!==r.name||r.start!==data.clips[i].start)throw Error();
+    if(data.clips[i].name!==r.name||r.start!==(data.clips[i].metadataStart??data.clips[i].start))throw Error();
     cache[i]=r.frames;
     if(clip===i&&!playing)draw();
   }).catch(()=>{cache[i]=null});
@@ -168,13 +169,23 @@ function setupExperiment(){
     for(const id of fields)cal[id]=Number($(id).value);
     calibrations.push(cal);
   }
-  $('sample').onclick=()=>{setPlaying(false);autoFollow(true);seek(data.clips[2].start+2)};
-  $('turn').onclick=()=>{setPlaying(false);autoFollow(true);seek(data.clips[0].start+414)};
+  $('sample').onclick=()=>reviewNext(false,true,false,true);
+  $('match').onclick=()=>reviewNext(false,true,true);
+  $('turn').onclick=()=>{
+    let best=0,at;
+    for(const row of meters){
+      const t=row[0],i=which(t),after=meters[prior(meters,t+20)];
+      if(i<0||which(t+20)!==i||!Number.isFinite(row[3])||!Number.isFinite(after?.[3]))continue;
+      const change=Math.abs((row[3]-after[3]+540)%360-180);
+      if(change>best){best=change;at=t}
+    }
+    if(at){setPlaying(false);autoFollow(true);seek(at)}
+  };
   $('pathOn').onchange=$('coast').onchange=()=>draw();
   $('engine').onchange=()=>{invalidateVision();if(clip>=0&&$('engine').value==='saved')loadSaved(clip);draw()};
   $('review').onclick=()=>reviewNext();
   $('nextAvoid').onclick=()=>reviewNext(true);
-  $('example').onclick=()=>{setPlaying(false);seek(data.clips[0].start+810);reviewNext(true)};
+  $('example').onclick=()=>reviewNext(true,true);
   for(const key of ['corridor','beam','extra'])$(key).onchange=()=>{
     if(key!=='corridor'&&(!$(key).value||!$(key).checkValidity()))$(key).value=$(key).defaultValue;
     preferredSide=0;draw();
@@ -243,19 +254,19 @@ function trace(pixels){
 }
 function drawExperiment(pos,vals,sync){
   pen.clearRect(0,0,960,540);
-  const cal=calibrations[clip];
+  const cal=calibrations[clip],leg=F.leg(data,data.clips[clip]);
   if(clip!==seenClip){
     seenClip=clip;
     for(const id of [...fields,'autoY'])$(id).disabled=!cal;
     if(cal){
-      $('leg').value=clip>0?'1':'0';showPlan();
+      $('leg').value=String(leg);showPlan();
       for(const id of fields)$(id).value=cal[id];
       $('autoY').checked=cal.autoY;
       if($('engine').value==='saved')loadSaved(clip);
     }
   }
-  const plan=plans[clip>0?1:0]?.points;
-  $('rawRoute').disabled=clip<1||Boolean(plan);
+  const plan=plans[leg]?.points;
+  $('rawRoute').disabled=!leg||Boolean(plan);
   const ref=reference(clip);
   const heading=Number.isFinite(vals[3])&&Number.isFinite(vals[12])?(vals[3]+vals[12]+360)%360:null;
   const enabled=cal&&$('pathOn').checked;
@@ -269,23 +280,46 @@ function drawExperiment(pos,vals,sync){
     map.getSource('aim').setData(fc(path?[line(path.geo)]:[]));
   }
   $('check').textContent='';
-  const opts={beam:Number($('beam').value)||3.6,extra:Number($('extra').value)||1.5,priorSide:preferredSide};
+  const sensors=F.sample(sync,pos,vals,ais,echoes);
+  const chart=coast(pos);
+  renderSensors(pos,sensors);
+  const opts={sensors,chart,beam:Number($('beam').value)||3.6,extra:Number($('extra').value)||1.5,priorSide:$('engine').value==='live'?preferredSide:0};
   if(!cal||video.readyState<2||video.seeking||Math.abs(video.currentTime-(now-data.clips[clip].start))>.45){
     drawAvoidance(null,{},null,null,opts);
   }
-  $('mode').textContent=cal?(plan?'계획 GPX':clip>0?$('rawRoute').checked?'시험 · 복귀 GPX 원본':'시험 · 복귀 GPX + AR200':'시험 · 출항 GPX'):'영상 공백';
+  $('mode').textContent=cal?(plan?'계획 GPX':leg?$('rawRoute').checked?'시험 · 복귀 GPX 원본':'시험 · 복귀 GPX + AR200':'시험 · 출항 GPX'):'영상 공백';
   $('vision').textContent='';
   if(!cal)return;
   if(video.readyState<2||video.seeking||Math.abs(video.currentTime-(now-data.clips[clip].start))>.45){
     $('vision').textContent='프레임 대기';return;
   }
-  const frame=frameAt(video.currentTime),boxes=frame?.boxes||[];
+  const frame=frameAt(now-data.clips[clip].start),boxes=frame?.boxes||[];
   const {auto,y0}=horizonEstimate(cal,boxes);
-  const pixels=path?projectPath(path,heading,cal,y0):[];
+  const projected=path?projectPath(path,heading,cal,y0):[];
+  const cut=path?F.visibleEnd(path.local,projected,y0,chart):0;
+  const pixels=projected.slice(0,cut);
   const inView=pixels.some(p=>p&&p[0]>=0&&p[0]<960&&p[1]>=0&&p[1]<540);
   if(inView)trace(pixels);
-  const evaluation={path,heading,auto,y0,hits:boxes.filter(b=>b[0]<3&&crosses(pixels,b))};
+  const gate=path&&auto&&chart?.opening(path.local,heading+cal.yaw,cal.fov);
+  if(gate&&inView){
+    const x=deg=>480+Math.tan(deg*rad)*480/Math.tan(cal.fov*rad/2);
+    const mid=x(gate.bearing),l=Math.max(5,x(gate.left)),r=Math.min(954,x(gate.right));
+    const y=y0-13;
+    pen.save();pen.strokeStyle='#8affee';pen.lineWidth=3;
+    pen.beginPath();
+    for(const [p,d] of [[l,1],[r,-1]]){
+      pen.moveTo(p,y);pen.lineTo(p,y-19);pen.lineTo(p+12*d,y-19);
+    }
+    pen.stroke();pen.fillStyle='#79ffde';
+    pen.beginPath();pen.moveTo(mid-8,y-16);pen.lineTo(mid+8,y-16);pen.lineTo(mid,y-4);pen.fill();
+    caption('지도상 수로 방향',mid-75,y-52,'#81ffe7');pen.restore();
+    $('sea').textContent='계획선 전방 · 지도상 수로';
+  }
+  const evaluation={path,heading,auto,y0,hits:boxes.filter(b=>b[0]<3&&crosses(projected,b))};
   const out=frame?inspectCorridor(evaluation,boxes,cal,opts):null;
+  if(out)out.cut=cut;
+  if(out?.matched)$('scan').textContent+=' · 영상 일치 '+out.matched;
+  if(out?.hazards)$('forecast').textContent+=' · 경로 간섭 '+out.hazards;
   preferredSide=out?.choice?.side||0;
   drawAvoidance(pos,evaluation,out,cal,opts);
   const message=!enabled?'시험선 꺼짐':!pos||heading===null?'위치·방위 공백':!path?'경로 끝 또는 범위 밖':
@@ -300,7 +334,7 @@ function drawExperiment(pos,vals,sync){
     if(kind>=3&&!$('coast').checked)continue;
     const obj=out?.objects.find(o=>o.box===box);
     const conflict=obj&&out.hits.has(obj);
-    const hit=kind<3&&inView&&crosses(pixels,box);
+    const hit=kind<3&&inView&&crosses(projected,box);
     if(hit)hits.push(kinds[kind]);
     if(kind<3)count++;
     const color=hit||conflict?'#ff6066':kind>=3?'#8fe0cf':'#ffcf60';
@@ -310,7 +344,7 @@ function drawExperiment(pos,vals,sync){
     const labelX=Math.min(x,762);
     while(ly>30&&used.some(([a,b])=>Math.abs(labelX-a)<198&&Math.abs(ly-b)<28))ly-=29;
     used.push([labelX,ly]);
-    const dist=kind>=3?'':obj?' · 약 '+Math.round(obj.distance)+'m':' · 거리 미정';
+    const dist=kind>=3?'':obj?(obj.source?' · '+obj.source.slice(6)+' ':' · 약 ')+Math.round(obj.distance)+'m':' · 거리 미정';
     caption((conflict?'경로 내 · ':hit?'겹침 · ':'')+kinds[kind]+' '+Math.round(confidence*100)+'%'+dist,x-2,ly,color);
   }
   if(frame){
@@ -337,38 +371,59 @@ function evaluateFrame(ship,row,ref,cal,boxes){
   const pixels=path?projectPath(path,heading,cal,y0):[];
   return {heading,path,y0,auto,hits:boxes.filter(b=>b[0]<3&&crosses(pixels,b))};
 }
-async function reviewNext(detour=false){
-  const i=clip;
-  if(i<0)return;
+async function reviewNext(detour=false,global=false,match=false,sample=false){
+  if(!global&&clip<0)return;
   setPlaying(false);
-  const b=$(detour?'nextAvoid':'review'),label=detour?'다음 우회 후보':'다음 겹침';
-  b.disabled=true;b.textContent='검사 중';
+  const b=$(sample?'sample':match?'match':detour?global?'example':'nextAvoid':'review'),label=b.textContent;
+  const startEpoch=epoch;
+  b.disabled=true;b.textContent='분석 중';
   try{
-    if(!cache[i]?.length){
-      const parsed=await get('/vision-'+i+'.json');
-      if(parsed.name!==data.clips[i].name||parsed.start!==data.clips[i].start)throw Error();
-      cache[i]=parsed.frames;
-    }
-    if(i!==clip){b.textContent=label;return}
-    const ref=reference(i);
-    const cal=calibrations[i],start=data.clips[i].start;
-    const rows=cache[i],first=prior(rows,now-start+1)+1;
-    for(let k=0;k<rows.length;k++){
-      const [t,boxes]=rows[(first+k)%rows.length];
-      if(!boxes.some(b=>b[0]<3))continue;
-      const stamp=start+t+cal.offset;
-      const ship=gps[prior(gps,stamp)],row=meters[prior(meters,stamp)];
-      if(!ship||!row||stamp-ship[0]>=2||stamp-row[0]>=1)continue;
-      const e=evaluateFrame(ship,row,ref,cal,boxes);
-      if(detour?inspectCorridor(e,boxes,cal,{beam:+$('beam').value,extra:+$('extra').value}).choice:e.hits.length){
-        if(detour)$('corridor').checked=true;
-        $('pathOn').checked=true;$('engine').value='saved';autoFollow(true);
-        seek(start+t+.001);b.textContent=label;return;
+    const indices=global?data.clips.map((_,i)=>i):[clip];
+    let best=-Infinity,stamp=null;
+    for(const i of indices){
+      const c=data.clips[i],ref=reference(i),cal=calibrations[i];
+      if(!cache[i]?.length){
+        const parsed=await get('/vision-'+i+'.json');
+        if(parsed.name!==c.name||parsed.start!==(c.metadataStart??c.start))throw Error();
+        cache[i]=parsed.frames;
+      }
+      const rows=cache[i],first=global?0:prior(rows,now-c.start+1)+1;
+      for(let k=0;k<rows.length;k++){
+        if(k%160===0)await new Promise(resolve=>setTimeout(resolve,0));
+        if(epoch!==startEpoch)return;
+        const [t,boxes]=rows[(first+k)%rows.length];
+        const time=c.start+t+cal.offset;
+        const ship=F.recent(gps,time,2),row=F.recent(meters,time,1);
+        if(!ship||!row)continue;
+        const e=evaluateFrame(ship,row,ref,cal,boxes);
+        let score=0;
+        if(match||detour){
+          const sensors=F.sample(time,ship,row,ais,echoes);
+          const o=inspectCorridor(e,boxes,cal,{beam:+$('beam').value,extra:+$('extra').value,sensors,chart:coast(ship)});
+          if(match?!o.matched:!o.choice)continue;
+          score=Math.max(0,...o.objects.filter(x=>match?x.source:o.hits.has(x)).map(x=>x.box[1]))+(o.matched?1:0);
+        }else if(sample){
+          score=Math.max(0,...boxes.filter(x=>x[0]<3).map(x=>x[1]));
+          if(!score)continue;
+        }else if(!e.hits.length)continue;
+        if(!global||match){
+          const wait=c.start+t-now;
+          if(match)score=-(wait>1?wait:wait+data.end-data.start);
+          else{stamp=c.start+t;break}
+        }
+        if(score>best){best=score;stamp=c.start+t}
       }
     }
-    b.textContent=detour?'이 영상에 우회 후보 없음':'이 영상에 겹침 없음';
+    if(stamp!=null){
+      if(detour)$('corridor').checked=true;
+      $('pathOn').checked=true;$('engine').value='saved';autoFollow(true);
+      seek(stamp+.001);
+    }else b.textContent='해당 후보 없음';
   }catch{b.textContent='저장 결과 없음'}
-  finally{b.disabled=false;setTimeout(()=>{if(!b.disabled)b.textContent=label},2500)}
+  finally{
+    if(b.textContent==='분석 중'){b.textContent=label;b.disabled=false}
+    else setTimeout(()=>{b.disabled=false;b.textContent=label},2000);
+  }
 }
 if(typeof module!=='undefined')module.exports={returnReference,trialPath,projectPath,crosses,evaluateFrame};
 
@@ -382,6 +437,7 @@ function inspectCorridor(e,boxes,cal,options={}){
   const unknown=boxes.filter(b=>b[0]<3&&!planner.measure(b,heading,cal,y0));
   // Only assess the viewable part. Near blind water is not classified as clear.
   function visible(local,pad){
+    if(options.chart&&!options.chart.strip(local,pad))return false;
     const stations=planner.stations(local);
     for(const amount of [-pad,0,pad]){
       const pixels=project(planner.shift(stations,amount)).slice(4);
@@ -394,9 +450,14 @@ function inspectCorridor(e,boxes,cal,options={}){
     return true;
   }
   const result=planner.calculate(path,heading,cal,enabled?y0:NaN,boxes,{
-    beam,extra,priorSide:options.priorSide,visible,
+    beam,extra,sensors:options.sensors,priorSide:options.priorSide,visible,
     unknownConflict:e.hits.some(box=>unknown.includes(box))
   });
+  result.matched=result.objects.filter(o=>o.source).length;
+  result.hazards=[...result.hits].filter(o=>o.source).length;
+  if(path&&options.chart&&!options.chart.strip(path.local.slice(0,91),result.pad)){
+    result.choice=null;result.reason='지도상 육지 또는 수면 경계';
+  }
   if(!enabled)result.reason='수평선·방위 미확인';
   if(path&&Math.abs(path.delta)>=75){result.choice=null;result.reason='진입각 범위 초과'}
   return result;
@@ -434,15 +495,18 @@ function drawAvoidance(pos,e,out,cal,opts){
     map.getSource('contacts').setData(fc(pos&&out?out.objects.map(o=>point(lngLat(o.center),{blocked:out.hits.has(o)})):[]));
   }
   if(active&&path&&out){
-    if(choice)drawStrip(choice.local,heading,cal,y0,opts.beam,opts.extra);
+    if(choice){
+      const visible=F.visibleEnd(choice.local,projectPath(choice,heading,cal,y0),y0,opts.chart);
+      drawStrip(choice.local.slice(0,visible),heading,cal,y0,opts.beam,opts.extra);
+    }
     else if(!out.hits.size&&out.reason==='추정 범위 내 간섭 미검출'){
-      drawStrip(path.local.slice(0,61),heading,cal,y0,opts.beam,opts.extra);
+      drawStrip(path.local.slice(0,out.cut),heading,cal,y0,opts.beam,opts.extra);
     }
   }
   const sorted=(out?.objects||[]).slice().sort((a,b)=>Number(out.hits.has(b))-Number(out.hits.has(a))||a.distance-b.distance);
   const o=sorted[0];
   $('rangeNote').textContent=o?(out.hits.has(o)?'경로 내 ':'최근접 ')+kinds[o.box[0]]+' 후보 약 '+num(o.distance,0)+' m · ±4px 적용 시 '+Math.floor(o.near)+'–'+Math.ceil(o.far)+' m':'단안 거리 추정 대기';
-  const hold=out&&(out.hits.size||out.reason==='경로상 거리 미정');
+  const hold=out&&(out.hits.size||out.reason==='경로상 거리 미정'||out.reason?.startsWith('지도상'));
   const status=!out?'계산 대기':choice?(choice.side<0?'좌현':'우현')+' 우회 후보 · '+choice.width+' m 편위 · '+Math.round(choice.finish)+' m 후 복귀':(hold?'보류 · ':'')+out.reason;
   $('avoidNote').textContent=status;
   $('avoidNote').className=choice?'pink':hold?'amber':'';

@@ -26,7 +26,7 @@ test('screen intersections exclude own vessel and coast',()=>{
 });
 test('return fixes come from matching timestamps and preserve original GPX',()=>{
   const points=[{time:10,error:2,lat:1,lon:2},{time:20,error:500,lat:2,lon:4}];
-  const path=returnReference({tracks:[{}, {points}],clips:[{}, {start:0}]},Array.from({length:21},(_,i)=>[i,i,0]));
+  const path=returnReference({tracks:[{}, {points}],clips:[{}, {start:0,leg:1}]},Array.from({length:21},(_,i)=>[i,i,0]));
   assert.deepEqual(path.map(p=>p.lat),[0,5,1,15,20]);
   assert.equal(points[1].lat,2);
 });
@@ -68,4 +68,41 @@ test('hull width, lateral allowance and a second object constrain the selected s
   const big=inspectCorridor(example,[obstacle],cal,{beam:5,extra:1.5});
   assert.equal(inspectCorridor(example,[obstacle],cal,{beam:5,extra:3}).choice,null);
   assert.ok(big.choice.width>small.choice.width);
+});
+
+const fusion=require('./fusion.js');
+test('AIS at the passage time, stale reports, future updates and missing pose',()=>{
+  const p=[60/111195,60/111195,123,2/.514444,100,null,null,270,'vessel'];
+  const row=[100,2/.514444,0];
+  const at=(t,report)=>fusion.sample(t,ship,row,[[t,[report]]],[]);
+  const sample=at(100,p),v=sample.ais[0];
+  assert.ok(Math.abs(v.tcpa-30)<1e-6&&v.cpa<1e-6);
+  const path=Array.from({length:81},(_,i)=>[0,i*2]);
+  assert.equal(avoidance.swept(path,[v],3,false,2).hits.size,1);
+  assert.equal(avoidance.swept(path,[v],3,false,6).hits.size,0);
+  assert.equal(at(131,p).ais.length,0);
+  assert.equal(at(99,p).ais.length,0);
+  assert.equal(fusion.sample(100,null,row,[[100,[p]]],[]).ais.length,0);
+  assert.equal(fusion.recent([[99],[102]],100,2)[0],99);
+});
+test('only unique camera and radar matches can influence visual distance',()=>{
+  const view=()=>({center:[0,44],distance:44,near:35,far:53,radius:3,box:[0]});
+  const echo=[0,40/111195,100,3,null,false];
+  const sample=(t,...rows)=>fusion.sample(t,ship,null,[],[[100,8,200,rows]]);
+  const fused=fusion.combine([view()],sample(100,echo));
+  assert.equal(fused.length,1);
+  assert.equal(fused[0].source,'VIDEO+RADAR');
+  assert.ok(fused[0].distance<44&&fused[0].distance>40);
+  assert.equal(fusion.combine([view()],sample(100,echo,echo)).length,3);
+  assert.equal(fusion.combine([view()],sample(100,[...echo.slice(0,5),true])).length,2);
+  assert.equal(sample(104,echo).obstacles.length,0);
+});
+test('a strip of land hides the water behind it, and out-of-map is unknown',()=>{
+  const size=8,meta={width:size,height:size,size,zoom:0,x:0,y:0};
+  const bits=new Uint8Array(8).fill(255);bits[2]=0;
+  const s=fusion.shore(meta,bits)(ship),m=40030173/8;
+  assert.ok(s.water(0,2.5*m)&&!s.sight([0,2.5*m]));
+  assert.ok(!s.water(-10*m,0));
+  const points=[[0,0],[0,.5*m],[0,2.5*m]],pixels=points.map(()=>[480,320]);
+  assert.equal(fusion.visibleEnd(points,pixels,270,s),2);
 });
