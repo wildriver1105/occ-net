@@ -29,7 +29,13 @@
 <button id="follow" aria-pressed="true">자선 추적</button><button id="zoomRoute" aria-pressed="false">근접</button><button id="fit">전체</button><button id="radarToggle" aria-pressed="true">레이더</button></div>
 <div class="mapBox">
 <div id="map"></div>
-<div id="key"><b style="color:#83beff">┄ 시험선</b><b class="mint">▲ 자선 · 항적</b><b class="amber">● 오씨안 GPX</b><span style="color:#87bcff">▲ AIS 선박</span></div>
+<div id="key" role="group" aria-label="지도 표시">
+<label class="mint" title="선박 GPS 항적"><input id="track" type="checkbox" checked><i></i>선박 항적</label>
+<label class="amber" title="오씨안 GPX · 60초 초과 공백은 연결하지 않습니다"><input id="gpx" type="checkbox" checked><i></i>오씨안 GPX</label>
+<label class="amber" title="오씨안 원본 지점 · 점을 누르면 해당 시각으로 이동합니다"><input id="raw" type="checkbox"><i></i>원본점</label>
+<label class="aisKey"><input id="targets" type="checkbox" checked><i></i>AIS</label>
+<span title="선박 앞쪽 시험선"><i></i>시험선</span>
+</div>
 <div id="mapAlert" hidden></div>
 <div id="radar"><canvas width="324" height="324" id="ppi"></canvas><span id="radarNote">레이더</span></div>
 <div id="diff"></div>
@@ -119,7 +125,7 @@
 <div class="row"><h2>오씨안 항적 비교</h2><span class="grow"></span><a href="/gpx-comparison.csv" download>비교표 CSV ↓</a></div>
 <div id="summary"></div>
 <div id="events" class="row"></div>
-<div class="row controls"><label><input id="raw" type="checkbox" checked> 오씨안 원본 지점</label><label><input id="track" type="checkbox" checked> 선박 이동선</label><label><input id="chart" type="checkbox" checked> 해도 객체</label><label><input id="targets" type="checkbox" checked> AIS</label><label><input id="skip" type="checkbox"> 영상 공백 건너뛰기</label></div>
+<div class="row controls"><label><input id="fullTrial" type="checkbox"> 전체 시험선</label><label><input id="chart" type="checkbox" checked> 해도 객체</label><label><input id="skip" type="checkbox"> 영상 공백 건너뛰기</label></div>
 <details><summary>시각 기준과 영상별 동기화</summary>
 <p>MP4의 creation_time과 프레임 PTS를 기준으로 배경 회전과 선수방위 변화의 상관을 비교해 영상별 시계 오차를 추정합니다. 청록색 괄호는 계획선이 향하는 지도상 수면 구간입니다. 영상 속 산의 깊이를 직접 측정한 결과는 아닙니다. 원본 timecode는 별도 시간축입니다. 카메라의 실제 시계 오차는 별도 검증이 필요합니다.</p>
 <div id="meta"></div>

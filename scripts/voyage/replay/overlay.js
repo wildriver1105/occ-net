@@ -285,7 +285,8 @@ function drawExperiment(pos,vals,sync){
   const enabled=cal&&$('pathOn').checked;
   const path=enabled?trialPath(pos,ref,heading):null;
   if(ready){
-    const activePlan=enabled?ref:null;
+    // The historical reference often duplicates the recorded track.
+    const activePlan=enabled&&(plan||$('fullTrial').checked)?ref:null;
     if(activePlan!==lastPlan){
       map.getSource('trial').setData(fc(activePlan?.length>=2?[line(activePlan)]:[]));
       lastPlan=activePlan;

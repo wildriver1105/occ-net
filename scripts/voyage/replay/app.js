@@ -304,9 +304,11 @@ function circle(id,color,radius){
   layer(id,'circle',{'circle-color':color,'circle-radius':radius,'circle-stroke-color':'#102b37','circle-stroke-width':1.4});
 }
 function setVisibility(key,ids){
-  $(key).onchange=()=>{
-    for(const id of ids)map.setLayoutProperty(id,'visibility',$(key).checked?'visible':'none');
+  const input=$(key);
+  input.onchange=()=>{
+    for(const id of ids)map.setLayoutProperty(id,'visibility',input.checked?'visible':'none');
   };
+  input.onchange();
 }
 let ownMarker,ownBoat,ownTag;
 function setupVessels(){
@@ -464,20 +466,28 @@ async function setupMap(){
     map.addLayer({id:'beacon',type:'circle',source:'chart',filter:['==','kind','mark'],minzoom:11.5,paint:{'circle-color':ink,'circle-radius':3,'circle-stroke-width':.8,'circle-stroke-color':'#fff'}});
     if(data.portable)map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:13,layout:{'icon-image':['get','depthIcon'],'icon-padding':6}});
     else map.addLayer({id:'depth',type:'symbol',source:'chart',filter:['==','kind','depth'],minzoom:12.4,layout:{'text-field':['get','depth'],'text-font':['Noto Sans Medium'],'text-size':11,'text-padding':10},paint:{'text-color':'#164563','text-halo-color':'#f4fafa','text-halo-width':1.5}});
-    const trail=gps.filter((p,i)=>i%9===0||i===gps.length-1).map(shipXY);
-    source('track',[line(trail)]);
-    map.addLayer({id:'border',source:'track',type:'line',paint:{'line-color':'#064956','line-width':5.5}});
-    layer('track','line',{'line-color':'#21e1b0','line-width':3});
+    const round={layout:{'line-cap':'round','line-join':'round'}};
+    const gpx=data.tracks.flatMap(t=>Fusion.trailSegments(
+      t.points.map(p=>p.error==null?[null,null,null]:[p.time,p.lat,p.lon]),60
+    ));
+    source('gpx',gpx.map(coords=>line(coords)));
+    layer('gpx','line',{'line-color':'#ed7918','line-width':2.6,'line-dasharray':[3,2]},round);
+    source('track',Fusion.trailSegments(gps,2).map(coords=>line(coords)));
+    const width=['interpolate',['linear'],['zoom'],10,2.2,14,3.4,17,4.4];
+    map.addLayer({id:'border',source:'track',type:'line',...round,paint:{
+      'line-color':'#064653','line-width':['interpolate',['linear'],['zoom'],10,4.2,14,5.6,17,7]
+    }});
+    layer('track','line',{'line-color':'#20e0bb','line-width':width},round);
     source('trial',[]);
-    layer('trial','line',{'line-color':'#1752bd','line-width':3.5,'line-dasharray':[3,1.6]});
+    layer('trial','line',{'line-color':'#1752bd','line-width':2,'line-dasharray':[3,2]},round);
     source('aim',[]);
-    layer('aim','line',{'line-color':'#207dff','line-width':5});
+    layer('aim','line',{'line-color':'#1466e6','line-width':3.5},round);
 
     source('deviation',[]);
-    layer('deviation','line',{'line-color':'#bf5621','line-width':2.5,'line-dasharray':[2,1.5]});
+    layer('deviation','line',{'line-color':'#bf5621','line-width':2,'line-dasharray':[2,1.5]});
     source('raw',points.map(p=>point([p.lon,p.lat],{time:p.time})));
-    circle('raw','#ffac51',4.5);
-    source('current',[]);circle('current','#ff7f23',8);
+    circle('raw','#ffac51',['interpolate',['linear'],['zoom'],11,1.6,14,2.6,17,4]);
+    source('current',[]);circle('current','#ff7f23',4.5);
     source('motion',[]);
     layer('motion','line',{'line-color':['get','color'],'line-width':2.4,'line-dasharray':[3,2]});
     source('echo',[]);
@@ -495,7 +505,9 @@ async function setupMap(){
       const aisHit=map.queryRenderedFeatures(e.point,{layers:['ais']})[0];
       if(aisHit)new maplibregl.Popup().setLngLat(e.lngLat).setText(aisHit.properties.title).addTo(map)
     });
-    setVisibility('raw',['raw','current','deviation']);
+    setVisibility('raw',['raw']);
+    setVisibility('gpx',['gpx','current','deviation']);
+    $('fullTrial').onchange=()=>draw();
     setVisibility('track',['track','border']);
     setVisibility('chart',['area','edge','beacon','depth']);
     setVisibility('targets',['ais']);

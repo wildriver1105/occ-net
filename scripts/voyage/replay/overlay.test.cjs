@@ -171,3 +171,13 @@ test('missing, stale, future or incomplete soundings suppress a detour',()=>{
     assert.equal(o.reason,'수심 미확인');
   }
 });
+
+test('display trails preserve fixes, omit isolated points and break at recording gaps',()=>{
+  const rows=[[0,35,128],[60,36,129],[121,37,130],[122,38,131],
+    [123,null,null],[124,40,130],[123,41,131],[125,42,132]];
+  assert.deepEqual(fusion.trailSegments(rows,60),[
+    [[128,35],[129,36]],[[130,37],[131,38]],[[131,41],[132,42]]
+  ]);
+  assert.deepEqual(fusion.trailSegments([[1,0,1],[4,0,2]],2),[]);
+  assert.deepEqual(fusion.trailSegments([],2),[]);
+});

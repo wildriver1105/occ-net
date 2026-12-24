@@ -10,6 +10,22 @@ const Fusion=(()=>{
     while(l<h){const m=(l+h)>>1;if(table[m][0]<=t)l=m+1;else h=m}
     const p=table[l-1];return p&&t-p[0]<=age?p:null;
   }
+  // Display geometry only. Do not bridge gaps or separate GPX legs.
+  function trailSegments(rows,maxGap){
+    const segments=[];
+    let previous=null,segment=[];
+    for(const [t,lat,lon] of rows){
+      const valid=[t,lat,lon].every(Number.isFinite);
+      if(!valid||previous===null||t<=previous||t-previous>maxGap){
+        if(segment.length>1)segments.push(segment);
+        segment=[];
+      }
+      if(valid)segment.push([lon,lat]);
+      previous=valid?t:null;
+    }
+    if(segment.length>1)segments.push(segment);
+    return segments;
+  }
   function leg(session,c){
     if(!c)return 0;
     if(c.leg!=null)return c.leg;
@@ -217,6 +233,6 @@ const Fusion=(()=>{
     }
     return {matched:seen.size-failed.size,mismatch:failed.size,missing:source.size-seen.size,extra:extra.size,fields:[...fields]};
   }
-  return {sample,combine,advance,recent,leg,shore,visibleEnd,horizonY,depthField,compareReport};
+  return {sample,combine,advance,recent,trailSegments,leg,shore,visibleEnd,horizonY,depthField,compareReport};
 })();
 if(typeof module!=='undefined')module.exports=Fusion;
